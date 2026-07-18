@@ -1,0 +1,116 @@
+schema_version = 1
+
+[[case]]
+id = "token-empty"
+error = "TokenIdError::Empty"
+trigger = "parse an empty token identifier"
+
+[[case]]
+id = "token-too-long"
+error = "TokenIdError::TooLong"
+trigger = "parse a 256-byte token identifier"
+
+[[case]]
+id = "token-empty-segment"
+error = "TokenIdError::EmptySegment"
+trigger = "parse entity..runtime"
+
+[[case]]
+id = "token-invalid-segment-start"
+error = "TokenIdError::InvalidSegmentStart"
+trigger = "parse Entity.runtime and 1entity.runtime"
+
+[[case]]
+id = "token-invalid-character"
+error = "TokenIdError::InvalidCharacter"
+trigger = "parse entity/runtime, entity_runtime, and a token containing literal ESC"
+
+[[case]]
+id = "token-trailing-hyphen"
+error = "TokenIdError::TrailingHyphen"
+trigger = "parse entity.runtime-"
+
+[[case]]
+id = "theme-invalid-name"
+error = "ThemeError::InvalidName"
+trigger = "parse empty, 65-byte, uppercase-start, invalid-character, and trailing-hyphen names"
+
+[[case]]
+id = "theme-duplicate-rule"
+error = "ThemeError::DuplicateRule"
+trigger = "insert the same selector twice"
+
+[[case]]
+id = "theme-missing-override"
+error = "ThemeError::MissingOverrideTarget"
+trigger = "override a selector absent from the inherited theme"
+
+[[case]]
+id = "catalog-duplicate-theme"
+error = "ThemeCatalogError::DuplicateTheme"
+trigger = "insert the same theme name twice"
+
+[[case]]
+id = "catalog-theme-not-found"
+error = "ThemeCatalogError::ThemeNotFound"
+trigger = "resolve a syntactically valid absent theme"
+
+[[case]]
+id = "machine-control-character"
+error = "TextSafetyError::ControlCharacter"
+trigger = "parse machine text containing a disallowed literal control"
+
+[[case]]
+id = "console-invalid-terminal-capabilities"
+error = "ConsoleError::InvalidTerminalCapabilities"
+trigger = "enable interactive_cursor on a non-terminal destination"
+
+[[case]]
+id = "console-output-class-mismatch"
+error = "ConsoleError::OutputClassMismatch"
+trigger = "request a writer capability different from the configured output class"
+
+[[case]]
+id = "console-progress-already-active"
+error = "ConsoleError::ProgressAlreadyActive"
+trigger = "request a second visible or hidden progress handle for one stderr destination"
+
+[[case]]
+id = "console-write"
+error = "ConsoleError::Write"
+trigger = "inject a sink or progress-adapter write failure"
+
+[[case]]
+id = "machine-output-unsafe-text"
+error = "MachineOutputError::UnsafeText"
+trigger = "write an unvalidated string containing a disallowed control"
+
+[[case]]
+id = "machine-output-write"
+error = "MachineOutputError::Write"
+trigger = "inject a machine-text sink write failure"
+
+[[case]]
+id = "table-no-columns"
+error = "TableError::NoColumns"
+trigger = "construct a zero-column fixed or adaptive table"
+
+[[case]]
+id = "table-invalid-width-range"
+error = "TableError::InvalidWidthRange"
+trigger = "construct an adaptive column whose minimum exceeds its maximum"
+
+[[case]]
+id = "table-row-arity"
+error = "TableError::RowArity"
+trigger = "add a header or row with the wrong number of cells"
+
+[[case]]
+id = "json-serialize"
+error = "JsonOutputError::Serialize"
+trigger = "serialize a value whose Serialize implementation returns an error"
+
+[[case]]
+id = "json-write"
+error = "JsonOutputError::Write"
+trigger = "inject a JSON sink write failure"

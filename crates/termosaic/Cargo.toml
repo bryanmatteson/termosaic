@@ -1,0 +1,36 @@
+[package]
+name = "termosaic"
+version = "0.1.0"
+authors = ["Bryan Matteson"]
+edition = "2024"
+license = "MIT"
+description = "Semantic, structured output for human, machine-text, and opaque-byte destinations"
+repository = "https://github.com/bryanmatteson/termosaic"
+homepage = "https://github.com/bryanmatteson/termosaic"
+readme = "README.md"
+keywords = ["cli", "console", "output", "terminal", "themes"]
+categories = ["command-line-interface", "development-tools"]
+
+[features]
+default = ["json", "progress"]
+serde = ["dep:serde"]
+json = ["serde", "dep:serde_json"]
+progress = ["dep:indicatif"]
+adaptive-tables = ["dep:comfy-table"]
+
+[dependencies]
+comfy-table = { version = "7", default-features = false, features = ["_integration_test"], optional = true }
+console = "0.16.2"
+indicatif = { version = "0.17", optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = { version = "1", optional = true }
+thiserror = "2"
+unicode-segmentation = "1"
+unicode-width = "0.2"
+
+[dev-dependencies]
+proptest = "1"
+serde_json = "1"
+syn = { version = "2", features = ["extra-traits", "full"] }
+toml = "0.9"
+walkdir = "2"

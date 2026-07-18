@@ -1,0 +1,6 @@
+[tools]
+rust = { version = "stable", components = "rustfmt,clippy" }
+
+[tasks.verify]
+description = "Verify every Termosaic feature and contract lane"
+run = "./scripts/verify.sh"
