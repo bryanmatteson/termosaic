@@ -68,7 +68,7 @@ for the accepted design from which the standalone library was extracted.
 ## Verification
 
 ```sh
-mise run verify
+./scripts/verify.sh
 ```
 
 This checks formatting, every feature lane, core/default/all-feature tests,

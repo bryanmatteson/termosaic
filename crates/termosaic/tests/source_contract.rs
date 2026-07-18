@@ -13,7 +13,7 @@ fn package_and_feature_contract_is_exact() {
     let manifest = read_toml(Path::new("Cargo.toml"));
     let package = manifest["package"].as_table().expect("package table");
     assert_eq!(package["name"].as_str(), Some("termosaic"));
-    assert_eq!(package["version"].as_str(), Some("0.1.0"));
+    assert_eq!(package["version"].as_str(), Some("0.1.1"));
     assert_eq!(
         package["repository"].as_str(),
         Some("https://github.com/bryanmatteson/termosaic")
