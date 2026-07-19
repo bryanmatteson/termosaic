@@ -43,8 +43,3 @@ walkdir = "2"
 [[bench]]
 name = "human_doc"
 harness = false
-
-[workspace]
-members = ["crates/termosaic-tree-sitter"]
-default-members = ["."]
-resolver = "3"

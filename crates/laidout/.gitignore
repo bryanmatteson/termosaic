@@ -1,4 +1,0 @@
-/target
-Cargo.lock
-proptest-regressions/
-.DS_Store

@@ -12,37 +12,27 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          path: termosaic
-      - uses: actions/checkout@v4
-        with:
-          repository: bryanmatteson/laidout
-          ref: v0.2.0
-          path: laidout
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy,rustfmt
           targets: i686-unknown-linux-gnu
       - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: termosaic -> target
+      - run: sudo apt-get update
+      - run: sudo apt-get install --yes z3
       - run: ./scripts/verify.sh
-        working-directory: termosaic
 
-  msrv:
+  laidout-msrv:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          path: termosaic
+      - uses: dtolnay/rust-toolchain@1.85.0
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo +1.85.0 check -p laidout --all-targets --all-features
+
+  termosaic-msrv:
+    runs-on: ubuntu-latest
+    steps:
       - uses: actions/checkout@v4
-        with:
-          repository: bryanmatteson/laidout
-          ref: v0.2.0
-          path: laidout
       - uses: dtolnay/rust-toolchain@1.88.0
       - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: termosaic -> target
-      - run: cargo +1.88.0 check --workspace --all-targets --all-features
-        working-directory: termosaic
+      - run: cargo +1.88.0 check -p termosaic -p termosaic-tree-sitter --all-targets --all-features

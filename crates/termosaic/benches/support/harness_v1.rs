@@ -158,9 +158,9 @@ fn capture<A: BenchmarkAdapter>(adapter: &A, arguments: &[String]) -> Result<(),
         "role": role,
         "repository": "termosaic",
         "implementation": implementation,
-        "pinned_baseline": "06fed46e2eb9aee88945c76c251a2eeeded9097d",
+        "pinned_baseline": "ad6efdf944adc19a1a883e15a1404b9259aeed72",
         "production_src_digest": identity["production_source"],
-        "plan_digest": identity["plan"],
+        "release_contract_digest": identity["release_contract"],
         "immutable_harness_digest": identity["harness"],
         "role_adapter_digest": identity["role_adapter"],
         "baseline_adapter_digest": identity["baseline_adapter"],
@@ -281,22 +281,22 @@ fn coefficient_of_variation(samples: &[u64]) -> f64 {
 }
 
 fn verify_baseline_identity() -> Result<(), String> {
-    if command("git", &["rev-parse", "HEAD"])?.trim() != "06fed46e2eb9aee88945c76c251a2eeeded9097d"
+    if command("git", &["rev-parse", "HEAD"])?.trim() != "ad6efdf944adc19a1a883e15a1404b9259aeed72"
     {
         return Err("Termosaic HEAD is not the pinned baseline".to_owned());
     }
-    if command("git", &["rev-parse", "HEAD:src"])?.trim()
+    if command("git", &["rev-parse", "HEAD:crates/termosaic/src"])?.trim()
         != "a06a417a9ad025a27fa7f70bc58e7720b2891e07"
     {
         return Err("Termosaic src tree is not the pinned baseline".to_owned());
     }
-    if command("git", &["rev-parse", "HEAD:Cargo.toml"])?.trim()
+    if command("git", &["rev-parse", "HEAD:crates/termosaic/Cargo.toml"])?.trim()
         != "cdfe7265fb4204c3dd311263b2deda99f45f0774"
     {
         return Err("Termosaic manifest is not the pinned baseline".to_owned());
     }
     let status = Command::new("git")
-        .args(["diff", "--quiet", "--", "src"])
+        .args(["diff", "--quiet", "--", ":(top)crates/termosaic/src"])
         .status()
         .map_err(|error| format!("failed to inspect source: {error}"))?;
     if !status.success() {
@@ -317,12 +317,18 @@ fn identity(role: &str) -> Result<BTreeMap<&'static str, String>, String> {
         .find_map(|line| line.strip_prefix("host: "))
         .unwrap_or("unknown")
         .to_owned();
-    let dependency_graph = normalized_dependency_graph("termosaic", &["--all-features"])?;
+    let dependency_graph = normalized_dependency_graph(
+        "termosaic",
+        &[
+            "--features",
+            "termosaic/adaptive-tables,termosaic/json,termosaic/progress,termosaic/serde",
+        ],
+    )?;
     Ok(BTreeMap::from([
         ("production_source", production_source_digest(role)?),
         (
-            "plan",
-            sha256_path(Path::new("../laidout/docs/prepared-layout-kernel-plan.md"))?,
+            "release_contract",
+            sha256_path(Path::new("release/benchmark-contract-0.2.toml"))?,
         ),
         (
             "harness",
@@ -381,7 +387,7 @@ fn compare(arguments: &[String]) -> Result<(), String> {
         "schema_version",
         "repository",
         "pinned_baseline",
-        "plan_digest",
+        "release_contract_digest",
         "immutable_harness_digest",
         "baseline_adapter_digest",
         "workload_manifest_digest",
@@ -432,8 +438,8 @@ fn compare(arguments: &[String]) -> Result<(), String> {
 fn validate_current_evidence(baseline: &Value, candidate: &Value) -> Result<(), String> {
     for (key, current) in [
         (
-            "plan_digest",
-            sha256_path(Path::new("../laidout/docs/prepared-layout-kernel-plan.md"))?,
+            "release_contract_digest",
+            sha256_path(Path::new("release/benchmark-contract-0.2.toml"))?,
         ),
         (
             "immutable_harness_digest",
@@ -465,7 +471,13 @@ fn validate_current_evidence(baseline: &Value, candidate: &Value) -> Result<(), 
     {
         return Err("stale production source evidence".to_owned());
     }
-    let graph = normalized_dependency_graph("termosaic", &["--all-features"])?;
+    let graph = normalized_dependency_graph(
+        "termosaic",
+        &[
+            "--features",
+            "termosaic/adaptive-tables,termosaic/json,termosaic/progress,termosaic/serde",
+        ],
+    )?;
     if candidate["dependency_graph"].as_str() != Some(graph.as_str()) {
         return Err("stale candidate dependency graph evidence".to_owned());
     }
@@ -840,6 +852,15 @@ fn normalized_dependency_graph(
             .get(&id)
             .ok_or_else(|| format!("missing resolve node {id}"))?;
         for dependency in node["deps"].as_array().ok_or("resolve node without deps")? {
+            if id != root
+                && !dependency["dep_kinds"]
+                    .as_array()
+                    .ok_or("resolved dependency without dependency kinds")?
+                    .iter()
+                    .any(|kind| kind["kind"].as_str().unwrap_or("normal") != "dev")
+            {
+                continue;
+            }
             pending.push(
                 dependency["pkg"]
                     .as_str()
@@ -893,6 +914,9 @@ fn normalized_dependency_graph(
                 .as_array()
                 .ok_or("resolved dependency without dependency kinds")?
             {
+                if id != &root && kind["kind"].as_str() == Some("dev") {
+                    continue;
+                }
                 lines.push(format!(
                     "EDGE\t{key}\t{}\t{}\t{target}",
                     kind["kind"].as_str().unwrap_or("normal"),
@@ -909,13 +933,16 @@ fn production_source_digest(role: &str) -> Result<String, String> {
     if role == "baseline" {
         let source = command(
             "git",
-            &["rev-parse", "06fed46e2eb9aee88945c76c251a2eeeded9097d:src"],
+            &[
+                "rev-parse",
+                "ad6efdf944adc19a1a883e15a1404b9259aeed72:crates/termosaic/src",
+            ],
         )?;
         let manifest = command(
             "git",
             &[
                 "rev-parse",
-                "06fed46e2eb9aee88945c76c251a2eeeded9097d:Cargo.toml",
+                "ad6efdf944adc19a1a883e15a1404b9259aeed72:crates/termosaic/Cargo.toml",
             ],
         )?;
         return sha256_bytes(format!("src\t{source}\nmanifest\t{manifest}\n").as_bytes());

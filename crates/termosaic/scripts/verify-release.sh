@@ -10,7 +10,8 @@ fi
 
 ./scripts/verify.sh
 
-evidence_dir="target/plan-evidence/prepared-kernel"
+workspace_root="$(git rev-parse --show-toplevel)"
+evidence_dir="$workspace_root/target/release-evidence/prepared-kernel"
 baseline="$evidence_dir/termosaic-baseline.json"
 candidate="$evidence_dir/termosaic-final.json"
 for artifact in "$baseline" "$candidate"; do

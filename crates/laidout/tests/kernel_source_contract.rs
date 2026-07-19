@@ -73,7 +73,18 @@ fn default_source_has_no_big_integer_or_downstream_console_dependency_edge() {
     assert!(manifest.contains("num-bigint = { version = \"0.4.6\", optional = true }"));
     assert!(manifest.contains("research = [\"dep:num-bigint\"]"));
     let forbidden = ["ter", "mosaic"].concat();
-    assert!(!manifest.to_ascii_lowercase().contains(&forbidden));
+    let manifest: toml::Value = toml::from_str(manifest).expect("valid package manifest");
+    for section in ["dependencies", "dev-dependencies", "build-dependencies"] {
+        assert!(
+            !manifest
+                .get(section)
+                .and_then(toml::Value::as_table)
+                .is_some_and(|dependencies| dependencies
+                    .keys()
+                    .any(|name| name.to_ascii_lowercase().contains(&forbidden))),
+            "downstream dependency in {section}"
+        );
+    }
 
     for source in [
         include_str!("../src/doc.rs"),
@@ -98,7 +109,7 @@ fn package_metadata_is_publishable_and_exact() {
     assert_eq!(package["readme"].as_str(), Some("README.md"));
     assert_eq!(
         package["repository"].as_str(),
-        Some("https://github.com/bryanmatteson/laidout")
+        Some("https://github.com/bryanmatteson/termosaic")
     );
 }
 
@@ -116,8 +127,8 @@ fn benchmark_transition_parser_is_document_aware() {
     let source = include_str!("../benches/support/harness_v1.rs");
     assert!(source.contains("toml::from_str(&transition_text)"));
     assert!(!source.contains("let transition: toml::Value = fs::read_to_string"));
-    assert!(source.contains("38c55341e02fd9e4869e060d36e88886c7ed1ea3:src"));
-    assert!(source.contains("38c55341e02fd9e4869e060d36e88886c7ed1ea3:Cargo.toml"));
+    assert!(source.contains("6a3428f2c26c9014515b13f267c3c6106cde2ab6:crates/laidout/src"));
+    assert!(source.contains("6a3428f2c26c9014515b13f267c3c6106cde2ab6:crates/laidout/Cargo.toml"));
     let production_identity = source
         .split_once("fn production_source_digest")
         .expect("production source identity function")
@@ -125,8 +136,14 @@ fn benchmark_transition_parser_is_document_aware() {
         .split_once("fn sha256_path")
         .expect("bounded production source identity function")
         .0;
-    assert!(!production_identity.contains("\"HEAD:src\""));
-    assert!(!production_identity.contains("\"HEAD:Cargo.toml\""));
+    assert!(!production_identity.contains("\"HEAD:crates/laidout/src\""));
+    assert!(!production_identity.contains("\"HEAD:crates/laidout/Cargo.toml\""));
+
+    let release_contract: toml::Value =
+        toml::from_str(include_str!("../release/benchmark-contract-0.2.toml"))
+            .expect("valid benchmark release contract");
+    assert_eq!(release_contract["schema_version"].as_integer(), Some(1));
+    assert_eq!(release_contract["package"].as_str(), Some("laidout"));
 
     let transition: toml::Value = toml::from_str(include_str!(
         "../docs/benchmark-dependency-transition-0.2.toml"

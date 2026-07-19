@@ -61,9 +61,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-See [`examples/basic.rs`](examples/basic.rs) for a compilable example and
-[`docs/original-koda-console-proposal.md`](docs/original-koda-console-proposal.md)
-for the accepted design from which the standalone library was extracted.
+See [`examples/basic.rs`](examples/basic.rs) for a compilable example.
 
 ## Common formatters
 

@@ -23,15 +23,10 @@ cargo check -p termosaic-tree-sitter
 cargo test -p termosaic-tree-sitter
 cargo clippy -p termosaic-tree-sitter --all-targets -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps
-if [[ -d ../laidout ]]; then
-  laidout_path="$(cd ../laidout && pwd -P)"
-  cargo package --allow-dirty \
-    --config "patch.crates-io.laidout.path='$laidout_path'"
-  termosaic_path="$(pwd -P)"
-  cargo package -p termosaic-tree-sitter --allow-dirty \
-    --config "patch.crates-io.laidout.path='$laidout_path'" \
-    --config "patch.crates-io.termosaic.path='$termosaic_path'"
-else
-  cargo package --allow-dirty
-  cargo package -p termosaic-tree-sitter --allow-dirty
-fi
+laidout_path="$(cd ../laidout && pwd -P)"
+termosaic_path="$(pwd -P)"
+cargo package -p termosaic --allow-dirty \
+  --config "patch.crates-io.laidout.path='$laidout_path'"
+cargo package -p termosaic-tree-sitter --allow-dirty \
+  --config "patch.crates-io.laidout.path='$laidout_path'" \
+  --config "patch.crates-io.termosaic.path='$termosaic_path'"

@@ -178,7 +178,7 @@ struct CaseArtifact {
 #[derive(Debug)]
 struct Identity {
     production_source: String,
-    plan: String,
+    release_contract: String,
     harness: String,
     role_adapter: String,
     baseline_adapter: String,
@@ -330,8 +330,12 @@ fn coefficient_of_variation(samples: &[u64]) -> f64 {
 }
 
 fn verify_laidout_baseline_identity() -> Result<(), String> {
-    let src = command("git", &["rev-parse", "HEAD:src"])?;
-    let manifest = command("git", &["rev-parse", "HEAD:Cargo.toml"])?;
+    if command("git", &["rev-parse", "HEAD"])?.trim() != "6a3428f2c26c9014515b13f267c3c6106cde2ab6"
+    {
+        return Err("Laidout HEAD is not the pinned baseline".to_owned());
+    }
+    let src = command("git", &["rev-parse", "HEAD:crates/laidout/src"])?;
+    let manifest = command("git", &["rev-parse", "HEAD:crates/laidout/Cargo.toml"])?;
     if src.trim() != "8a6ba8b5d7ad618e409118d37d8731d0ca319302" {
         return Err(format!("unexpected pinned Laidout src tree: {src}"));
     }
@@ -341,7 +345,7 @@ fn verify_laidout_baseline_identity() -> Result<(), String> {
         ));
     }
     let status = Command::new("git")
-        .args(["diff", "--quiet", "--", "src"])
+        .args(["diff", "--quiet", "--", ":(top)crates/laidout/src"])
         .status()
         .map_err(|error| format!("failed to inspect source tree: {error}"))?;
     if !status.success() {
@@ -359,7 +363,7 @@ fn identity(role: &str) -> Result<Identity, String> {
     let dependency_graph = normalized_dependency_graph("laidout", &["--features", "research"])?;
     Ok(Identity {
         production_source: production_source_digest(role)?,
-        plan: sha256_path(Path::new("docs/prepared-layout-kernel-plan.md"))?,
+        release_contract: sha256_path(Path::new("release/benchmark-contract-0.2.toml"))?,
         harness: sha256_path(Path::new("benches/support/harness_v1.rs"))?,
         role_adapter: sha256_path(Path::new(adapter))?,
         baseline_adapter: sha256_path(Path::new("benches/adapters/laidout_0_1_baseline.rs"))?,
@@ -398,7 +402,7 @@ fn artifact_json(
     field_string(
         &mut output,
         "pinned_baseline",
-        "38c55341e02fd9e4869e060d36e88886c7ed1ea3",
+        "6a3428f2c26c9014515b13f267c3c6106cde2ab6",
         true,
     );
     field_string(
@@ -407,7 +411,12 @@ fn artifact_json(
         &identity.production_source,
         true,
     );
-    field_string(&mut output, "plan_digest", &identity.plan, true);
+    field_string(
+        &mut output,
+        "release_contract_digest",
+        &identity.release_contract,
+        true,
+    );
     field_string(
         &mut output,
         "immutable_harness_digest",
@@ -524,7 +533,7 @@ fn compare(arguments: &[String]) -> Result<(), String> {
         "schema_version",
         "repository",
         "pinned_baseline",
-        "plan_digest",
+        "release_contract_digest",
         "immutable_harness_digest",
         "baseline_adapter_digest",
         "workload_manifest_digest",
@@ -594,8 +603,8 @@ fn validate_current_evidence(
         .map_err(|error| format!("invalid candidate artifact JSON: {error}"))?;
     for (key, current) in [
         (
-            "plan_digest",
-            sha256_path(Path::new("docs/prepared-layout-kernel-plan.md"))?,
+            "release_contract_digest",
+            sha256_path(Path::new("release/benchmark-contract-0.2.toml"))?,
         ),
         (
             "immutable_harness_digest",
@@ -1030,6 +1039,15 @@ fn normalized_dependency_graph(
             .get(&id)
             .ok_or_else(|| format!("missing resolve node {id}"))?;
         for dependency in node["deps"].as_array().ok_or("resolve node without deps")? {
+            if id != root
+                && !dependency["dep_kinds"]
+                    .as_array()
+                    .ok_or("resolved dependency without dependency kinds")?
+                    .iter()
+                    .any(|kind| kind["kind"].as_str().unwrap_or("normal") != "dev")
+            {
+                continue;
+            }
             pending.push(
                 dependency["pkg"]
                     .as_str()
@@ -1083,6 +1101,9 @@ fn normalized_dependency_graph(
                 .as_array()
                 .ok_or("resolved dependency without dependency kinds")?
             {
+                if id != &root && kind["kind"].as_str() == Some("dev") {
+                    continue;
+                }
                 lines.push(format!(
                     "EDGE\t{key}\t{}\t{}\t{target}",
                     kind["kind"].as_str().unwrap_or("normal"),
@@ -1099,13 +1120,16 @@ fn production_source_digest(role: &str) -> Result<String, String> {
     if role == "baseline" {
         let source = command(
             "git",
-            &["rev-parse", "38c55341e02fd9e4869e060d36e88886c7ed1ea3:src"],
+            &[
+                "rev-parse",
+                "6a3428f2c26c9014515b13f267c3c6106cde2ab6:crates/laidout/src",
+            ],
         )?;
         let manifest = command(
             "git",
             &[
                 "rev-parse",
-                "38c55341e02fd9e4869e060d36e88886c7ed1ea3:Cargo.toml",
+                "6a3428f2c26c9014515b13f267c3c6106cde2ab6:crates/laidout/Cargo.toml",
             ],
         )?;
         return sha256_bytes(format!("src\t{source}\nmanifest\t{manifest}\n").as_bytes());

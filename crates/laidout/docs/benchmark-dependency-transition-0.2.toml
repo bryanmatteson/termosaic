@@ -31,3 +31,8 @@ kind = "add"
 [[dev_change]]
 package = "trybuild"
 kind = "add"
+
+[[dev_change]]
+package = "proptest"
+kind = "resolver-policy"
+detail = "workspace resolver 3 selects transitive releases compatible with Laidout's declared Rust 1.85 minimum"

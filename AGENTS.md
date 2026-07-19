@@ -1,10 +1,17 @@
-# Termosaic contributor contract
+# Termosaic workspace contributor contract
 
-Termosaic is a standalone semantic console-output library. Preserve the hard
-separation between human, machine-text, and opaque-byte output; instance-owned
-destination policy; semantic tokens and application-owned themes; Unicode-safe
-layout; and the absence of process-global output state.
+This workspace contains independently publishable crates. Laidout is a
+standalone layout kernel and must not depend on Termosaic. Termosaic consumes
+Laidout through a private backend seam; no public Termosaic API exposes a
+Laidout type. Tree-sitter integration remains optional and isolated in
+`termosaic-tree-sitter`.
 
-Run `./scripts/verify.sh` after public API, rendering, feature, or dependency changes.
-Do not introduce catch-all public error variants to make a failing contract test
-pass. Optional backends remain private implementation details.
+Preserve the hard separation between human, machine-text, and opaque-byte
+output; instance-owned destination policy; semantic tokens and
+application-owned themes; Unicode-safe layout; and the absence of
+process-global output state.
+
+Run `./scripts/verify.sh` after public API, rendering, feature, dependency, or
+workspace changes. Do not introduce catch-all public error variants to make a
+failing contract test pass. Optional backends remain private implementation
+details.

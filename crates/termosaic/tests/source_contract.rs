@@ -72,7 +72,7 @@ fn package_and_feature_contract_is_exact() {
 
 #[test]
 fn tree_sitter_package_contract_is_publishable_and_exact() {
-    let root = Path::new("crates/termosaic-tree-sitter");
+    let root = Path::new("../termosaic-tree-sitter");
     let manifest = read_toml(&root.join("Cargo.toml"));
     let package = manifest["package"].as_table().expect("package table");
     assert_eq!(package["name"].as_str(), Some("termosaic-tree-sitter"));
@@ -94,7 +94,7 @@ fn tree_sitter_package_contract_is_publishable_and_exact() {
         .as_table()
         .expect("termosaic dependency");
     assert_eq!(termosaic["version"].as_str(), Some("0.2.0"));
-    assert_eq!(termosaic["path"].as_str(), Some("../.."));
+    assert_eq!(termosaic["path"].as_str(), Some("../termosaic"));
     assert_eq!(termosaic["default-features"].as_bool(), Some(false));
     assert_eq!(dependencies["tree-sitter"].as_str(), Some("0.26.11"));
     assert_eq!(
@@ -109,8 +109,10 @@ fn benchmark_transition_parser_is_document_aware() {
         fs::read_to_string("benches/support/harness_v1.rs").expect("read benchmark harness");
     assert!(source.contains("toml::from_str(&transition_text)"));
     assert!(!source.contains("let transition: toml::Value = fs::read_to_string"));
-    assert!(source.contains("06fed46e2eb9aee88945c76c251a2eeeded9097d:src"));
-    assert!(source.contains("06fed46e2eb9aee88945c76c251a2eeeded9097d:Cargo.toml"));
+    assert!(source.contains("ad6efdf944adc19a1a883e15a1404b9259aeed72:crates/termosaic/src"));
+    assert!(
+        source.contains("ad6efdf944adc19a1a883e15a1404b9259aeed72:crates/termosaic/Cargo.toml")
+    );
     let production_identity = source
         .split_once("fn production_source_digest")
         .expect("production source identity function")
@@ -118,8 +120,12 @@ fn benchmark_transition_parser_is_document_aware() {
         .split_once("fn sha256_path")
         .expect("bounded production source identity function")
         .0;
-    assert!(!production_identity.contains("\"HEAD:src\""));
-    assert!(!production_identity.contains("\"HEAD:Cargo.toml\""));
+    assert!(!production_identity.contains("\"HEAD:crates/termosaic/src\""));
+    assert!(!production_identity.contains("\"HEAD:crates/termosaic/Cargo.toml\""));
+
+    let release_contract = read_toml(Path::new("release/benchmark-contract-0.2.toml"));
+    assert_eq!(release_contract["schema_version"].as_integer(), Some(1));
+    assert_eq!(release_contract["package"].as_str(), Some("termosaic"));
 
     let transition = read_toml(Path::new("docs/benchmark-dependency-transition-0.2.toml"));
     assert_eq!(transition["schema_version"].as_integer(), Some(1));
