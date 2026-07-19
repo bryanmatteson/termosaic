@@ -109,6 +109,17 @@ fn benchmark_transition_parser_is_document_aware() {
         fs::read_to_string("benches/support/harness_v1.rs").expect("read benchmark harness");
     assert!(source.contains("toml::from_str(&transition_text)"));
     assert!(!source.contains("let transition: toml::Value = fs::read_to_string"));
+    assert!(source.contains("06fed46e2eb9aee88945c76c251a2eeeded9097d:src"));
+    assert!(source.contains("06fed46e2eb9aee88945c76c251a2eeeded9097d:Cargo.toml"));
+    let production_identity = source
+        .split_once("fn production_source_digest")
+        .expect("production source identity function")
+        .1
+        .split_once("fn sha256_path")
+        .expect("bounded production source identity function")
+        .0;
+    assert!(!production_identity.contains("\"HEAD:src\""));
+    assert!(!production_identity.contains("\"HEAD:Cargo.toml\""));
 
     let transition = read_toml(Path::new("docs/benchmark-dependency-transition-0.2.toml"));
     assert_eq!(transition["schema_version"].as_integer(), Some(1));

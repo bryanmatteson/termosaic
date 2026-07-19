@@ -907,8 +907,17 @@ fn normalized_dependency_graph(
 
 fn production_source_digest(role: &str) -> Result<String, String> {
     if role == "baseline" {
-        let source = command("git", &["rev-parse", "HEAD:src"])?;
-        let manifest = command("git", &["rev-parse", "HEAD:Cargo.toml"])?;
+        let source = command(
+            "git",
+            &["rev-parse", "06fed46e2eb9aee88945c76c251a2eeeded9097d:src"],
+        )?;
+        let manifest = command(
+            "git",
+            &[
+                "rev-parse",
+                "06fed46e2eb9aee88945c76c251a2eeeded9097d:Cargo.toml",
+            ],
+        )?;
         return sha256_bytes(format!("src\t{source}\nmanifest\t{manifest}\n").as_bytes());
     }
     let mut files = vec![PathBuf::from("Cargo.toml")];
