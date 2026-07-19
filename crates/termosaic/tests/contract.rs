@@ -335,6 +335,7 @@ fn theme_validation_building_catalog_and_fallback_are_pinned() {
 
     let builtins = [
         termosaic::themes::default(),
+        termosaic::themes::light(),
         termosaic::themes::high_contrast(),
         termosaic::themes::monochrome(),
         termosaic::themes::dracula(),
@@ -349,6 +350,7 @@ fn theme_validation_building_catalog_and_fallback_are_pinned() {
             .collect::<Vec<_>>(),
         vec![
             "default",
+            "light",
             "high-contrast",
             "monochrome",
             "dracula",
@@ -992,8 +994,9 @@ fn json_modes_are_byte_stable_and_serialization_errors_are_owned() {
     use serde::ser::Error as _;
     use termosaic::{JsonOutputError, JsonStyle};
 
-    let theme_builders: [fn() -> Theme; 7] = [
+    let theme_builders: [fn() -> Theme; 8] = [
         termosaic::themes::default,
+        termosaic::themes::light,
         termosaic::themes::high_contrast,
         termosaic::themes::monochrome,
         termosaic::themes::dracula,

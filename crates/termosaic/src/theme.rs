@@ -451,16 +451,13 @@ fn semantic_theme(name: &'static str, palette: Palette) -> Theme {
             (tokens::TEXT_EMPHASIS, TokenStyle::emphasized()),
             (tokens::TEXT_LINK, TokenStyle::underlined(palette.link)),
             (tokens::TEXT_LABEL, TokenStyle::bold(palette.accent)),
-            (tokens::TEXT_MUTED, TokenStyle::foreground(palette.muted)),
-            (tokens::TEXT_COMMENT, TokenStyle::foreground(palette.muted)),
-            (tokens::LIST_MARKER, TokenStyle::foreground(palette.muted)),
+            (tokens::TEXT_MUTED, palette.muted),
+            (tokens::TEXT_COMMENT, palette.muted),
+            (tokens::LIST_MARKER, palette.muted),
             (tokens::TABLE_HEADER, TokenStyle::bold(palette.heading)),
             (tokens::SYNTAX_CODE, TokenStyle::foreground(palette.code)),
             (tokens::SYNTAX_KEYWORD, TokenStyle::bold(palette.accent)),
-            (
-                tokens::SYNTAX_COMMENT,
-                TokenStyle::foreground(palette.muted),
-            ),
+            (tokens::SYNTAX_COMMENT, palette.muted),
             (tokens::SYNTAX_STRING, TokenStyle::foreground(palette.code)),
             (
                 tokens::SYNTAX_STRING_ESCAPE,
@@ -485,10 +482,7 @@ fn semantic_theme(name: &'static str, palette: Palette) -> Theme {
                 tokens::SYNTAX_OPERATOR,
                 TokenStyle::foreground(palette.accent),
             ),
-            (
-                tokens::SYNTAX_PUNCTUATION,
-                TokenStyle::foreground(palette.muted),
-            ),
+            (tokens::SYNTAX_PUNCTUATION, palette.muted),
             (tokens::PROMPT, TokenStyle::bold(palette.accent)),
             (tokens::ENTITY, TokenStyle::foreground(palette.entity)),
             (
@@ -496,27 +490,21 @@ fn semantic_theme(name: &'static str, palette: Palette) -> Theme {
                 TokenStyle::foreground(palette.entity),
             ),
             (tokens::ENTITY_PATH, TokenStyle::foreground(palette.code)),
-            (
-                tokens::ENTITY_REVISION,
-                TokenStyle::foreground(palette.muted),
-            ),
+            (tokens::ENTITY_REVISION, palette.muted),
             (tokens::ENTITY_CAPABILITY, TokenStyle::bold(palette.accent)),
             (tokens::ENTITY_RUNTIME, TokenStyle::bold(palette.success)),
             (tokens::ENTITY_PROFILE, TokenStyle::bold(palette.info)),
             (tokens::DATA_FORMAT, TokenStyle::bold(palette.accent)),
-            (tokens::DATA_NUMBER, TokenStyle::foreground(palette.muted)),
-            (tokens::DATA_COUNT, TokenStyle::foreground(palette.muted)),
-            (tokens::DATA_SIZE, TokenStyle::foreground(palette.muted)),
-            (tokens::DATA_DURATION, TokenStyle::foreground(palette.muted)),
+            (tokens::DATA_NUMBER, palette.muted),
+            (tokens::DATA_COUNT, palette.muted),
+            (tokens::DATA_SIZE, palette.muted),
+            (tokens::DATA_DURATION, palette.muted),
             (tokens::STATUS, TokenStyle::foreground(palette.info)),
             (tokens::STATUS_SUCCESS, TokenStyle::bold(palette.success)),
             (tokens::STATUS_INFO, TokenStyle::bold(palette.info)),
             (tokens::STATUS_WARNING, TokenStyle::bold(palette.warning)),
             (tokens::STATUS_ERROR, TokenStyle::bold(palette.error)),
-            (
-                tokens::DIAGNOSTIC_NOTE,
-                TokenStyle::foreground(palette.muted),
-            ),
+            (tokens::DIAGNOSTIC_NOTE, palette.muted),
             (tokens::DIAGNOSTIC_INFO, TokenStyle::bold(palette.info)),
             (
                 tokens::DIAGNOSTIC_WARNING,
@@ -559,7 +547,12 @@ struct Palette {
     entity: Color,
     code: Color,
     link: Color,
-    muted: Color,
+    /// A full style rather than a bare color. "Muted" is the one palette slot
+    /// that cannot be expressed as a fixed color in a background-agnostic
+    /// theme: any color dim enough to read as muted against a dark background
+    /// is unreadable against a light one, and vice versa. Themes that target a
+    /// known background still set a concrete foreground here.
+    muted: TokenStyle,
     success: Color,
     info: Color,
     warning: Color,
@@ -569,7 +562,27 @@ struct Palette {
 /// Built-in theme constructors.
 pub mod themes {
     use super::*;
+    use crate::background::Background;
 
+    /// Select a built-in theme for a discovered background.
+    ///
+    /// `Unknown` resolves to [`default`], which is readable against either
+    /// background; discovering nothing therefore costs legibility, not
+    /// correctness.
+    pub fn for_background(background: Background) -> Theme {
+        match background {
+            Background::Light => light(),
+            Background::Dark | Background::Unknown => default(),
+        }
+    }
+
+    /// The background-agnostic theme.
+    ///
+    /// Every foreground is a named ANSI color, which resolves through the
+    /// user's own palette and therefore already carries their contrast
+    /// choices. `muted` is the exception: no fixed color reads as muted
+    /// against both backgrounds, so it is the terminal's default foreground
+    /// plus the dim attribute.
     pub fn default() -> Theme {
         semantic_theme(
             "default",
@@ -579,11 +592,35 @@ pub mod themes {
                 entity: ansi(AnsiColor::Cyan),
                 code: ansi(AnsiColor::Cyan),
                 link: ansi(AnsiColor::BrightBlue),
-                muted: ansi(AnsiColor::BrightBlack),
+                muted: TokenStyle::dimmed(),
                 success: ansi(AnsiColor::Green),
                 info: ansi(AnsiColor::Cyan),
                 warning: ansi(AnsiColor::Yellow),
                 error: ansi(AnsiColor::Red),
+            },
+        )
+    }
+
+    /// Light-background counterpart to [`default`].
+    ///
+    /// Foregrounds are the Solarized accents, which are chosen for contrast
+    /// against a bright background. `muted` is a concrete dark gray rather
+    /// than the dim attribute: dimming an already-dark foreground on a light
+    /// background lowers contrast instead of signalling secondary content.
+    pub fn light() -> Theme {
+        semantic_theme(
+            "light",
+            Palette {
+                heading: rgb(38, 139, 210, AnsiColor::Blue),
+                accent: rgb(211, 54, 130, AnsiColor::Magenta),
+                entity: rgb(108, 113, 196, AnsiColor::Magenta),
+                code: rgb(42, 161, 152, AnsiColor::Cyan),
+                link: rgb(38, 139, 210, AnsiColor::Blue),
+                muted: TokenStyle::foreground(rgb(88, 110, 117, AnsiColor::Black)),
+                success: rgb(133, 153, 0, AnsiColor::Green),
+                info: rgb(38, 139, 210, AnsiColor::Blue),
+                warning: rgb(181, 137, 0, AnsiColor::Yellow),
+                error: rgb(220, 50, 47, AnsiColor::Red),
             },
         )
     }
@@ -597,7 +634,7 @@ pub mod themes {
                 entity: ansi(AnsiColor::BrightBlue),
                 code: ansi(AnsiColor::BrightBlue),
                 link: ansi(AnsiColor::BrightCyan),
-                muted: ansi(AnsiColor::White),
+                muted: TokenStyle::foreground(ansi(AnsiColor::White)),
                 success: ansi(AnsiColor::BrightGreen),
                 info: ansi(AnsiColor::BrightMagenta),
                 warning: ansi(AnsiColor::BrightYellow),
@@ -635,7 +672,7 @@ pub mod themes {
                 entity: rgb(189, 147, 249, AnsiColor::BrightMagenta),
                 code: rgb(241, 250, 140, AnsiColor::BrightYellow),
                 link: rgb(139, 233, 253, AnsiColor::BrightCyan),
-                muted: rgb(98, 114, 164, AnsiColor::BrightBlack),
+                muted: TokenStyle::foreground(rgb(98, 114, 164, AnsiColor::BrightBlack)),
                 success: rgb(80, 250, 123, AnsiColor::BrightGreen),
                 info: rgb(139, 233, 253, AnsiColor::BrightCyan),
                 warning: rgb(241, 250, 140, AnsiColor::BrightYellow),
@@ -653,7 +690,7 @@ pub mod themes {
                 entity: rgb(180, 142, 173, AnsiColor::BrightMagenta),
                 code: rgb(163, 190, 140, AnsiColor::Green),
                 link: rgb(94, 129, 172, AnsiColor::Blue),
-                muted: rgb(76, 86, 106, AnsiColor::BrightBlack),
+                muted: TokenStyle::foreground(rgb(76, 86, 106, AnsiColor::BrightBlack)),
                 success: rgb(163, 190, 140, AnsiColor::Green),
                 info: rgb(136, 192, 208, AnsiColor::Cyan),
                 warning: rgb(235, 203, 139, AnsiColor::Yellow),
@@ -671,7 +708,7 @@ pub mod themes {
                 entity: rgb(108, 113, 196, AnsiColor::Magenta),
                 code: rgb(181, 137, 0, AnsiColor::Yellow),
                 link: rgb(38, 139, 210, AnsiColor::Blue),
-                muted: rgb(88, 110, 117, AnsiColor::BrightBlack),
+                muted: TokenStyle::foreground(rgb(88, 110, 117, AnsiColor::BrightBlack)),
                 success: rgb(133, 153, 0, AnsiColor::Green),
                 info: rgb(42, 161, 152, AnsiColor::Cyan),
                 warning: rgb(203, 75, 22, AnsiColor::Yellow),
@@ -689,7 +726,7 @@ pub mod themes {
                 entity: rgb(211, 134, 155, AnsiColor::Magenta),
                 code: rgb(184, 187, 38, AnsiColor::Green),
                 link: rgb(131, 165, 152, AnsiColor::Cyan),
-                muted: rgb(146, 131, 116, AnsiColor::BrightBlack),
+                muted: TokenStyle::foreground(rgb(146, 131, 116, AnsiColor::BrightBlack)),
                 success: rgb(184, 187, 38, AnsiColor::Green),
                 info: rgb(131, 165, 152, AnsiColor::Cyan),
                 warning: rgb(250, 189, 47, AnsiColor::Yellow),

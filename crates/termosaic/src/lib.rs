@@ -4,6 +4,7 @@
 //! semantic tokens and explicit destination capabilities; the crate never installs
 //! process-global color, theme, progress, stdout, or stderr state.
 
+pub mod background;
 mod components;
 mod console_api;
 pub mod formatters;
@@ -18,6 +19,7 @@ mod token;
 #[cfg(feature = "progress")]
 mod progress;
 
+pub use background::Background;
 pub use components::{
     ComponentError, Diagnostic, DiagnosticLevel, List, ListKind, Pair, PairKind, PairLayout,
 };

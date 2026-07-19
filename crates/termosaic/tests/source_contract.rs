@@ -27,6 +27,7 @@ fn package_and_feature_contract_is_exact() {
         ("json", BTreeSet::from(["dep:serde_json", "serde"])),
         ("progress", BTreeSet::from(["dep:indicatif"])),
         ("adaptive-tables", BTreeSet::from(["dep:comfy-table"])),
+        ("background-probe", BTreeSet::from(["dep:libc"])),
     ]);
     let features = manifest["features"].as_table().expect("features table");
     assert_eq!(
