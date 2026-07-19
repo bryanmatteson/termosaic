@@ -1,7 +1,7 @@
 use std::fmt;
 use std::io::{self, Write};
 use std::num::NonZeroU8;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use indicatif::{ProgressBar, ProgressDrawTarget, ProgressStyle, TermLike};
@@ -118,6 +118,7 @@ pub(crate) struct ProgressCoordinator {
     /// terminal record. This guard spans the complete backend operation.
     operation: Mutex<()>,
     active: Mutex<Option<ActiveProgress>>,
+    has_active: AtomicBool,
     next_id: AtomicU64,
     #[cfg(test)]
     suspension_count: AtomicU64,
@@ -128,6 +129,7 @@ impl ProgressCoordinator {
         Self {
             operation: Mutex::new(()),
             active: Mutex::new(None),
+            has_active: AtomicBool::new(false),
             next_id: AtomicU64::new(1),
             #[cfg(test)]
             suspension_count: AtomicU64::new(0),
@@ -142,6 +144,7 @@ impl ProgressCoordinator {
         let matches_id = matches!(active.as_ref(), Some(progress) if progress.id == id);
         if matches_id {
             *active = None;
+            self.has_active.store(false, Ordering::Release);
         }
     }
 
@@ -162,8 +165,19 @@ impl ProgressCoordinator {
             return Err(ConsoleError::ProgressAlreadyActive);
         }
 
+        // Publish the transition before backend construction while the
+        // operation lock is held. A concurrent document write will then wait
+        // for construction to finish instead of bypassing suspension.
+        self.has_active.store(true, Ordering::Release);
+
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let (bar, errors, value) = build(id)?;
+        let (bar, errors, value) = match build(id) {
+            Ok(built) => built,
+            Err(error) => {
+                self.has_active.store(false, Ordering::Release);
+                return Err(error);
+            }
+        };
         *self
             .active
             .lock()
@@ -201,6 +215,9 @@ impl ProgressCoordinator {
         &self,
         operation: impl FnOnce() -> Result<(), ConsoleError>,
     ) -> Result<(), ConsoleError> {
+        if !self.has_active.load(Ordering::Acquire) {
+            return operation();
+        }
         let _serial = self
             .operation
             .lock()
@@ -499,7 +516,7 @@ mod tests {
         writer
             .doc(&Doc::concat([
                 Doc::text("first"),
-                Doc::HardLine,
+                Doc::hard_line(),
                 Doc::text("second"),
             ]))
             .expect("document");

@@ -81,6 +81,81 @@ error = "ConsoleError::Write"
 trigger = "inject a sink or progress-adapter write failure"
 
 [[case]]
+id = "console-human-layout"
+error = "ConsoleError::HumanLayout"
+trigger = "ergonomically render into an empty fixed or failing growable human layout workspace"
+
+[[case]]
+id = "human-prepare-representation"
+error = "HumanPrepareError::RepresentationExceeded"
+trigger = "prepare a reduced-limit document at the first unrepresentable prepared resource"
+
+[[case]]
+id = "human-prepare-cost-domain"
+error = "HumanPrepareError::CostDomainExceeded"
+trigger = "prepare a reduced-limit document at the first overflow or burden cost boundary"
+
+[[case]]
+id = "human-reserve-capacity-overflow"
+error = "HumanReserveError::CapacityOverflow"
+trigger = "reserve the first unrepresentable compact arena or ANSI capacity"
+
+[[case]]
+id = "human-reserve-allocation"
+error = "HumanReserveError::Allocation"
+trigger = "inject a scoped allocation failure while transactionally reserving rendering storage"
+
+[[case]]
+id = "human-layout-prepare"
+error = "HumanLayoutError::Prepare"
+trigger = "use doc_with on a document rejected by prepared consumer bounds"
+
+[[case]]
+id = "human-layout-workspace-capacity-overflow"
+error = "HumanLayoutError::WorkspaceCapacityOverflow"
+trigger = "reach the first compact index requirement above its representation maximum"
+
+[[case]]
+id = "human-layout-workspace-exhausted"
+error = "HumanLayoutError::WorkspaceExhausted"
+trigger = "render strictly with one less unit of the named layout or ANSI resource"
+
+[[case]]
+id = "human-layout-workspace-growth-failed"
+error = "HumanLayoutError::WorkspaceGrowthFailed"
+trigger = "inject a scoped growable allocation failure for the named layout or ANSI resource"
+
+[[case]]
+id = "human-layout-statistics-overflow"
+error = "HumanLayoutError::StatisticsOverflow"
+trigger = "use reduced test counters to reach the first invalid semantic action"
+
+[[case]]
+id = "human-layout-cost-domain-violation"
+error = "HumanLayoutError::CostDomainViolation"
+trigger = "solve a distinct test-only prepared fixture with a corrupted checked-cost invariant"
+
+[[case]]
+id = "human-layout-cost-witness-mismatch"
+error = "HumanLayoutError::CostWitnessMismatch"
+trigger = "visit a distinct test-only selected plan whose replayed cost does not match its root cost"
+
+[[case]]
+id = "human-layout-ansi-size-overflow"
+error = "HumanLayoutError::AnsiSizeOverflow"
+trigger = "use the reduced ANSI-size helper at current plus additional overflow"
+
+[[case]]
+id = "human-render-layout"
+error = "HumanRenderError::Layout"
+trigger = "call doc_strict with an empty fixed rendering capacity"
+
+[[case]]
+id = "human-render-destination"
+error = "HumanRenderError::Destination"
+trigger = "call doc_prepared with a sink that returns an injected write error"
+
+[[case]]
 id = "machine-output-unsafe-text"
 error = "MachineOutputError::UnsafeText"
 trigger = "write an unvalidated string containing a disallowed control"
@@ -106,6 +181,11 @@ error = "TableError::RowArity"
 trigger = "add a header or row with the wrong number of cells"
 
 [[case]]
+id = "component-ordered-list-index-overflow"
+error = "ComponentError::OrderedListIndexOverflow"
+trigger = "render an ordered list whose start plus item index exceeds u64"
+
+[[case]]
 id = "json-serialize"
 error = "JsonOutputError::Serialize"
 trigger = "serialize a value whose Serialize implementation returns an error"
@@ -114,3 +194,13 @@ trigger = "serialize a value whose Serialize implementation returns an error"
 id = "json-write"
 error = "JsonOutputError::Write"
 trigger = "inject a JSON sink write failure"
+
+[[case]]
+id = "json-format-serialize"
+error = "JsonFormatError::Serialize"
+trigger = "format a value whose Serialize implementation returns an error"
+
+[[case]]
+id = "json-format-unsafe-machine-text"
+error = "JsonFormatError::UnsafeMachineText"
+trigger = "serialize NDJSON containing a literal C1 control rejected by MachineText"

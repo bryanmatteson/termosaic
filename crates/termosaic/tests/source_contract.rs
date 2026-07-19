@@ -7,13 +7,15 @@ use walkdir::WalkDir;
 
 const INVALID_CASES_PATH: &str = "tests/fixtures/console-invalid-cases.toml";
 const COLOR_CASES_PATH: &str = "tests/fixtures/console-color-quantization.toml";
+const ANSI_MATRIX_PATH: &str = "tests/fixtures/console-ansi-style-matrix.toml";
 
 #[test]
 fn package_and_feature_contract_is_exact() {
     let manifest = read_toml(Path::new("Cargo.toml"));
     let package = manifest["package"].as_table().expect("package table");
     assert_eq!(package["name"].as_str(), Some("termosaic"));
-    assert_eq!(package["version"].as_str(), Some("0.1.1"));
+    assert_eq!(package["version"].as_str(), Some("0.2.0"));
+    assert_eq!(package["rust-version"].as_str(), Some("1.88"));
     assert_eq!(
         package["repository"].as_str(),
         Some("https://github.com/bryanmatteson/termosaic")
@@ -46,6 +48,7 @@ fn package_and_feature_contract_is_exact() {
         .expect("dependencies table");
     for required in [
         "console",
+        "laidout",
         "unicode-width",
         "unicode-segmentation",
         "thiserror",
@@ -53,11 +56,66 @@ fn package_and_feature_contract_is_exact() {
         assert!(dependencies.contains_key(required), "missing {required}");
     }
     assert!(!dependencies.contains_key("colored"));
+    assert_eq!(dependencies["console"].as_str(), Some("=0.16.4"));
+    let laidout = dependencies["laidout"]
+        .as_table()
+        .expect("laidout dependency");
+    assert_eq!(laidout["version"].as_str(), Some("0.2.0"));
+    assert_eq!(laidout["path"].as_str(), Some("../laidout"));
     assert!(
         manifest["dev-dependencies"]
             .as_table()
             .expect("dev-dependencies table")
             .contains_key("proptest")
+    );
+}
+
+#[test]
+fn tree_sitter_package_contract_is_publishable_and_exact() {
+    let root = Path::new("crates/termosaic-tree-sitter");
+    let manifest = read_toml(&root.join("Cargo.toml"));
+    let package = manifest["package"].as_table().expect("package table");
+    assert_eq!(package["name"].as_str(), Some("termosaic-tree-sitter"));
+    assert_eq!(package["version"].as_str(), Some("0.2.0"));
+    assert_eq!(package["rust-version"].as_str(), Some("1.88"));
+    assert_eq!(package["license"].as_str(), Some("MIT"));
+    assert_eq!(package["readme"].as_str(), Some("README.md"));
+    assert_eq!(
+        package["repository"].as_str(),
+        Some("https://github.com/bryanmatteson/termosaic")
+    );
+    assert!(root.join("README.md").is_file());
+    assert!(root.join("LICENSE").is_file());
+
+    let dependencies = manifest["dependencies"]
+        .as_table()
+        .expect("dependencies table");
+    let termosaic = dependencies["termosaic"]
+        .as_table()
+        .expect("termosaic dependency");
+    assert_eq!(termosaic["version"].as_str(), Some("0.2.0"));
+    assert_eq!(termosaic["path"].as_str(), Some("../.."));
+    assert_eq!(termosaic["default-features"].as_bool(), Some(false));
+    assert_eq!(dependencies["tree-sitter"].as_str(), Some("0.26.11"));
+    assert_eq!(
+        dependencies["tree-sitter-highlight"].as_str(),
+        Some("0.26.11")
+    );
+}
+
+#[test]
+fn benchmark_transition_parser_is_document_aware() {
+    let source =
+        fs::read_to_string("benches/support/harness_v1.rs").expect("read benchmark harness");
+    assert!(source.contains("toml::from_str(&transition_text)"));
+    assert!(!source.contains("let transition: toml::Value = fs::read_to_string"));
+
+    let transition = read_toml(Path::new("docs/benchmark-dependency-transition-0.2.toml"));
+    assert_eq!(transition["schema_version"].as_integer(), Some(1));
+    assert!(
+        transition["direct_change"]
+            .as_array()
+            .is_some_and(|changes| !changes.is_empty())
     );
 }
 
@@ -135,6 +193,24 @@ fn color_vectors_match_an_independent_reference() {
 
     let corpus = rust_corpus(Path::new("."));
     assert!(corpus.contains("console-color-quantization.toml"));
+}
+
+#[test]
+fn ansi_matrix_is_pinned_to_the_exact_private_oracle() {
+    let matrix = read_toml(Path::new(ANSI_MATRIX_PATH));
+    assert_eq!(matrix["schema_version"].as_integer(), Some(1));
+    assert_eq!(matrix["oracle_package"].as_str(), Some("console"));
+    assert_eq!(matrix["oracle_version"].as_str(), Some("0.16.4"));
+    assert_eq!(matrix["ansi_foregrounds"].as_integer(), Some(16));
+    assert_eq!(matrix["attribute_combinations"].as_integer(), Some(8));
+    assert_eq!(matrix["rgb_vectors"].as_integer(), Some(9));
+
+    let manifest = read_toml(Path::new("Cargo.toml"));
+    assert_eq!(
+        manifest["dependencies"]["console"].as_str(),
+        Some("=0.16.4")
+    );
+    assert!(rust_corpus(Path::new(".")).contains("console-ansi-style-matrix.toml"));
 }
 
 fn read_toml(path: &Path) -> toml::Value {
@@ -228,7 +304,13 @@ fn is_public(visibility: &Visibility) -> bool {
 
 fn check_backend_debug(path: &Path, value: &impl std::fmt::Debug, offenses: &mut Vec<String>) {
     let rendered = format!("{value:?}");
-    for backend in ["console", "indicatif", "comfy_table", "serde_json"] {
+    for backend in [
+        "console",
+        "indicatif",
+        "comfy_table",
+        "serde_json",
+        "laidout",
+    ] {
         if rendered.contains(&format!("Ident({backend})")) {
             offenses.push(format!(
                 "{}: public signature names private backend `{backend}`",

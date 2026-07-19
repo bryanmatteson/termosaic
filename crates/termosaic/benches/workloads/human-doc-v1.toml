@@ -1,0 +1,17 @@
+schema_version = 1
+repository = "termosaic"
+
+[[case]]
+name = "human-width-20"
+width = 20
+color = true
+
+[[case]]
+name = "human-width-40"
+width = 40
+color = true
+
+[[case]]
+name = "human-width-80-plain"
+width = 80
+color = false

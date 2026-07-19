@@ -1,0 +1,24 @@
+[package]
+name = "termosaic-tree-sitter"
+version = "0.2.0"
+authors = ["Bryan Matteson"]
+edition = "2024"
+rust-version = "1.88"
+license = "MIT"
+readme = "README.md"
+description = "Tree-sitter semantic highlighting integration for Termosaic"
+repository = "https://github.com/bryanmatteson/termosaic"
+homepage = "https://github.com/bryanmatteson/termosaic"
+documentation = "https://docs.rs/termosaic-tree-sitter"
+keywords = ["terminal", "tree-sitter", "syntax-highlighting"]
+categories = ["command-line-interface", "development-tools"]
+
+[dependencies]
+termosaic = { version = "0.2.0", path = "../..", default-features = false }
+thiserror = "2"
+tree-sitter = "0.26.11"
+tree-sitter-highlight = "0.26.11"
+unicode-width = "0.2"
+
+[dev-dependencies]
+tree-sitter-json = "0.24.8"

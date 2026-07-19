@@ -1,0 +1,8 @@
+schema_version = 1
+width = 2
+source = 'group(concat([text("\\u{200b}\\u{200b}\\u{200b}\\u{200b}"), line(), text("x")]))'
+baseline_trace = "SyntheticBudgetExhausted"
+baseline_bytes = "\u200b\u200b\u200b\u200b\nx\n"
+column_only_replay = "Fits"
+prepared_bytes = "\u200b\u200b\u200b\u200b x\n"
+explanation = "The retired scan-unit counter rejected a zero-column flat projection even though it fit by display columns. Workspace exhaustion is an error, never a layout choice."

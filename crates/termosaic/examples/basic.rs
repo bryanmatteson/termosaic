@@ -1,6 +1,6 @@
 use termosaic::{
     ColorChoice, ColorDepth, Console, ConsoleOptions, DestinationOptions, OutputClass, Span,
-    Stream, TerminalCapabilities, themes, tokens,
+    Stream, TerminalCapabilities, formatters, themes, tokens,
 };
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -27,5 +27,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     console
         .human(Stream::Stdout)?
         .line(&[Span::new(tokens::STATUS_SUCCESS, "composed")])?;
+    console
+        .human(Stream::Stdout)?
+        .doc(&formatters::word_wrapped(
+            "Semantic documents wrap to the destination width.",
+        ))?;
     Ok(())
 }

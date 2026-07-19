@@ -4,9 +4,12 @@
 //! semantic tokens and explicit destination capabilities; the crate never installs
 //! process-global color, theme, progress, stdout, or stderr state.
 
+mod components;
 mod console_api;
+pub mod formatters;
 mod layout;
 mod render;
+pub mod semantic;
 mod table;
 mod text;
 mod theme;
@@ -15,19 +18,27 @@ mod token;
 #[cfg(feature = "progress")]
 mod progress;
 
+pub use components::{
+    ComponentError, Diagnostic, DiagnosticLevel, List, ListKind, Pair, PairKind, PairLayout,
+};
 pub use console_api::{
     ColorChoice, ColorDepth, Console, ConsoleError, ConsoleOptions, DestinationOptions,
-    HumanWriter, MachineOutputError, MachineTextWriter, OpaqueWriter, OutputClass, Span,
-    StdioDestinationOptions, StdioOptions, Stream, TerminalCapabilities,
+    HumanExactCapacity, HumanFastCapacity, HumanLayoutError, HumanLayoutOptions,
+    HumanRenderCapacity, HumanRenderError, HumanReserveError, HumanSolveCounter,
+    HumanVisitCapacity, HumanWorkspaceResource, HumanWriter, LayoutStrategy, MachineOutputError,
+    MachineTextWriter, OpaqueWriter, OutputClass, Span, StdioDestinationOptions, StdioOptions,
+    Stream, TerminalCapabilities,
 };
-pub use layout::{Doc, TextLayout};
+pub use layout::{
+    Doc, HumanCostComponent, HumanPrepareError, HumanPreparedResource, PreparedDoc, TextLayout,
+};
 pub use table::{
     Alignment, Cell, FixedColumn, FixedTable, FixedTableOptions, Overflow, TableError,
 };
 pub use text::{HumanText, MachineText, TextSafetyError};
 pub use theme::{
-    AnsiColor, Color, Theme, ThemeBuilder, ThemeCatalog, ThemeCatalogBuilder, ThemeCatalogError,
-    ThemeError, ThemeName, TokenStyle, themes,
+    AnsiColor, Color, StyleValue, Theme, ThemeBuilder, ThemeCatalog, ThemeCatalogBuilder,
+    ThemeCatalogError, ThemeError, ThemeName, ThemeRule, TokenStyle, themes,
 };
 pub use token::{TokenAncestors, TokenId, TokenIdError, tokens};
 
@@ -36,6 +47,9 @@ pub use table::{AdaptiveColumn, AdaptiveTable};
 
 #[cfg(feature = "json")]
 pub use console_api::{JsonOutputError, JsonSerializeError, JsonStyle};
+
+#[cfg(feature = "json")]
+pub use formatters::json::{JsonFormatError, Pretty as PrettyJson};
 
 #[cfg(feature = "progress")]
 pub use progress::{ProgressHandle, ProgressOptions};

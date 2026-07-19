@@ -1,18 +1,22 @@
+use std::collections::TryReserveError;
 use std::env;
 use std::io::{self, Write};
-use std::num::NonZeroU16;
+use std::num::{NonZeroU16, NonZeroU32};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 #[cfg(all(test, feature = "progress"))]
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::layout::{LayoutEvent, default_token, layout};
-use crate::render::render_text;
-use crate::table::{FixedTable, fixed_records};
-use crate::{Doc, HumanText, MachineText, TextSafetyError, Theme, TokenId};
+use crate::layout::render_options;
+use crate::render::{render_text, style_encoding_for_style};
+use crate::table::FixedTable;
+use crate::{
+    Doc, HumanPrepareError, HumanText, MachineText, PreparedDoc, TextSafetyError, Theme, TokenId,
+    TokenStyle,
+};
 
 #[cfg(feature = "adaptive-tables")]
-use crate::table::{AdaptiveTable, adaptive_lines};
+use crate::table::AdaptiveTable;
 
 const DEFAULT_LAYOUT_WIDTH: NonZeroU16 = match NonZeroU16::new(80) {
     Some(width) => width,
@@ -172,6 +176,12 @@ impl Console {
         Ok(HumanWriter {
             destination,
             theme: self.theme.clone(),
+            layout: laidout::RenderWorkspace::growable(),
+            ansi: Vec::new(),
+            ansi_limit: 0,
+            active_run: None,
+            deferred_indent: None,
+            last_was_newline: false,
         })
     }
 
@@ -210,11 +220,18 @@ fn destination<W: Write + Send + 'static>(
     options: DestinationOptions,
     color_enabled: bool,
 ) -> Arc<DestinationState> {
+    let sink: Arc<Mutex<Box<dyn Write + Send>>> = Arc::new(Mutex::new(Box::new(writer)));
+    // `std::sync::Mutex` may lazily initialize platform storage on its first
+    // lock. Destination construction is outside every strict rendering
+    // boundary, so initialize the library-owned sink lock here.
+    {
+        let _initialized = sink.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    }
     Arc::new(DestinationState {
         stream,
         options,
         color_enabled: color_enabled && options.output_class == OutputClass::Human,
-        sink: Arc::new(Mutex::new(Box::new(writer))),
+        sink,
         #[cfg(all(test, feature = "progress"))]
         lock_count: AtomicU64::new(0),
         #[cfg(feature = "progress")]
@@ -325,12 +342,239 @@ impl Span {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct HumanRenderCapacity {
+    pub fast: HumanFastCapacity,
+    pub exact: HumanExactCapacity,
+    pub plan_nodes: usize,
+    pub visit: HumanVisitCapacity,
+    pub ansi_bytes: usize,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct HumanFastCapacity {
+    pub work_items: usize,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct HumanExactCapacity {
+    pub memo_entries: usize,
+    pub retained_candidates: usize,
+    pub frontier_scratch: usize,
+    pub work_items: usize,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct HumanVisitCapacity {
+    pub work_items: usize,
+    pub annotation_depth: usize,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LayoutStrategy {
+    Fast,
+    Exact,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct HumanLayoutOptions {
+    strategy: LayoutStrategy,
+    newline_cost: u32,
+}
+
+impl HumanLayoutOptions {
+    pub const fn fast() -> Self {
+        Self {
+            strategy: LayoutStrategy::Fast,
+            newline_cost: 1,
+        }
+    }
+
+    pub const fn exact() -> Self {
+        Self {
+            strategy: LayoutStrategy::Exact,
+            newline_cost: 1,
+        }
+    }
+
+    pub const fn with_newline_cost(mut self, newline_cost: u32) -> Self {
+        self.newline_cost = newline_cost;
+        self
+    }
+
+    pub const fn strategy(&self) -> LayoutStrategy {
+        self.strategy
+    }
+
+    pub const fn newline_cost(&self) -> u32 {
+        self.newline_cost
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum HumanSolveCounter {
+    WorkItems,
+    FitChecks,
+    MemoHits,
+    MemoMisses,
+    CandidatesGenerated,
+    CandidatesPruned,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum HumanWorkspaceResource {
+    FastWorkItems,
+    ExactWorkItems,
+    MemoEntries,
+    RetainedCandidates,
+    FrontierScratch,
+    PlanNodes,
+    VisitWorkItems,
+    AnnotationDepth,
+    OutputBytes,
+    Spans,
+    AnsiBytes,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum HumanReserveError {
+    #[error("human workspace {resource:?} capacity {requested} is not representable")]
+    CapacityOverflow {
+        resource: HumanWorkspaceResource,
+        requested: usize,
+    },
+    #[error("failed to reserve {requested} entries for human workspace {resource:?}")]
+    Allocation {
+        resource: HumanWorkspaceResource,
+        requested: usize,
+        #[source]
+        source: TryReserveError,
+    },
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum HumanLayoutError {
+    #[error(transparent)]
+    Prepare(#[from] HumanPrepareError),
+    #[error("human workspace {resource:?} requirement {required:?} exceeds {maximum}")]
+    WorkspaceCapacityOverflow {
+        resource: HumanWorkspaceResource,
+        required: Option<u128>,
+        maximum: u128,
+    },
+    #[error("fixed human workspace {resource:?} capacity {capacity} is below required {required}")]
+    WorkspaceExhausted {
+        resource: HumanWorkspaceResource,
+        capacity: usize,
+        required: usize,
+    },
+    #[error("failed to grow human workspace {resource:?} from {capacity} to {required}")]
+    WorkspaceGrowthFailed {
+        resource: HumanWorkspaceResource,
+        capacity: usize,
+        required: usize,
+        #[source]
+        source: TryReserveError,
+    },
+    #[error("human solve statistic {counter:?} requirement {required} exceeds {maximum}")]
+    StatisticsOverflow {
+        counter: HumanSolveCounter,
+        required: u128,
+        maximum: u64,
+    },
+    #[error("prepared human cost domain invariant was violated")]
+    CostDomainViolation,
+    #[error("selected human layout cost does not match its structural witness")]
+    CostWitnessMismatch,
+    #[error("ANSI output size overflow: current {current}, additional {additional}")]
+    AnsiSizeOverflow { current: usize, additional: usize },
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum HumanRenderError {
+    #[error(transparent)]
+    Layout(HumanLayoutError),
+    #[error(transparent)]
+    Destination(ConsoleError),
+}
+
+#[derive(Clone, Copy)]
+struct ActiveAnsiRun {
+    annotation: laidout::AnnotationId,
+    reset_count: u8,
+}
+
 pub struct HumanWriter {
     destination: Arc<DestinationState>,
     theme: Theme,
+    layout: laidout::RenderWorkspace,
+    ansi: Vec<u8>,
+    ansi_limit: usize,
+    active_run: Option<ActiveAnsiRun>,
+    deferred_indent: Option<u32>,
+    last_was_newline: bool,
 }
 
 impl HumanWriter {
+    pub fn reserve_rendering(
+        &mut self,
+        capacity: HumanRenderCapacity,
+    ) -> Result<(), HumanReserveError> {
+        self.clear_ansi_state();
+        if capacity.ansi_bytes > isize::MAX as usize {
+            return Err(HumanReserveError::CapacityOverflow {
+                resource: HumanWorkspaceResource::AnsiBytes,
+                requested: capacity.ansi_bytes,
+            });
+        }
+        let staged_ansi = if self.ansi.capacity() < capacity.ansi_bytes {
+            let mut replacement = Vec::new();
+            replacement
+                .try_reserve_exact(capacity.ansi_bytes)
+                .map_err(|source| HumanReserveError::Allocation {
+                    resource: HumanWorkspaceResource::AnsiBytes,
+                    requested: capacity.ansi_bytes,
+                    source,
+                })?;
+            Some(replacement)
+        } else {
+            None
+        };
+        self.layout
+            .reserve(to_laidout_capacity(capacity))
+            .map_err(map_reserve_error)?;
+        if let Some(replacement) = staged_ansi {
+            self.ansi = replacement;
+        }
+        self.ansi_limit = self.ansi_limit.max(capacity.ansi_bytes);
+        Ok(())
+    }
+
+    pub fn rendering_capacity(&self) -> HumanRenderCapacity {
+        from_laidout_capacity(self.layout.capacity(), self.ansi_limit)
+    }
+
+    pub fn release_rendering_capacity(&mut self) {
+        self.clear_ansi_state();
+        self.layout.release_capacity();
+        self.ansi = Vec::new();
+        self.ansi_limit = 0;
+    }
+
+    pub fn warm_rendering(
+        &mut self,
+        doc: &PreparedDoc,
+        options: HumanLayoutOptions,
+    ) -> Result<HumanRenderCapacity, HumanLayoutError> {
+        match self.render_prepared(doc, options, laidout::WorkspaceMode::Growable, false) {
+            Ok(()) => Ok(self.rendering_capacity()),
+            Err(HumanRenderError::Layout(error)) => Err(error),
+            Err(HumanRenderError::Destination(_)) => {
+                unreachable!("warming never hands bytes to a destination")
+            }
+        }
+    }
+
     pub fn spans(&mut self, spans: &[Span]) -> Result<(), ConsoleError> {
         let mut output = Vec::new();
         self.render_spans(spans, &mut output);
@@ -349,57 +593,58 @@ impl HumanWriter {
     }
 
     pub fn doc(&mut self, doc: &Doc) -> Result<(), ConsoleError> {
-        let width = self
-            .destination
-            .options
-            .terminal
-            .width
-            .unwrap_or(DEFAULT_LAYOUT_WIDTH);
-        let events = layout(doc, width);
-        let mut output = self.render_layout(&events);
-        if !output.ends_with(b"\n") {
-            output.push(b'\n');
+        self.doc_with(doc, HumanLayoutOptions::fast())
+    }
+
+    pub fn doc_with(&mut self, doc: &Doc, options: HumanLayoutOptions) -> Result<(), ConsoleError> {
+        let prepared = doc
+            .prepare()
+            .map_err(|error| ConsoleError::HumanLayout(HumanLayoutError::Prepare(error)))?;
+        match self.doc_prepared(&prepared, options) {
+            Ok(()) => Ok(()),
+            Err(HumanRenderError::Layout(error)) => Err(ConsoleError::HumanLayout(error)),
+            Err(HumanRenderError::Destination(error)) => Err(error),
         }
-        self.destination.write_human(&output)
+    }
+
+    pub fn doc_prepared(
+        &mut self,
+        doc: &PreparedDoc,
+        options: HumanLayoutOptions,
+    ) -> Result<(), HumanRenderError> {
+        self.render_prepared(doc, options, laidout::WorkspaceMode::Growable, true)
+    }
+
+    pub fn doc_strict(
+        &mut self,
+        doc: &PreparedDoc,
+        options: HumanLayoutOptions,
+    ) -> Result<(), HumanRenderError> {
+        self.render_prepared(doc, options, laidout::WorkspaceMode::Fixed, true)
     }
 
     pub fn fixed_table<const N: usize>(
         &mut self,
         table: &FixedTable<N>,
     ) -> Result<(), ConsoleError> {
-        let records = fixed_records(table);
-        let mut output = Vec::new();
-        for record in records {
-            for (index, (text, token)) in record.cells.iter().enumerate() {
-                if index > 0 {
-                    output.extend_from_slice(&vec![b' '; usize::from(table.options.gutter_width)]);
-                }
-                output.extend_from_slice(self.render(token, text).as_bytes());
-            }
-            output.push(b'\n');
+        if table.header.is_none() && table.rows.is_empty() {
+            return self.destination.write_human(b"");
         }
-        self.destination.write_human(&output)
+        self.doc(&table.to_doc())
     }
 
     #[cfg(feature = "adaptive-tables")]
     pub fn adaptive_table(&mut self, table: &AdaptiveTable) -> Result<(), ConsoleError> {
+        if table.header.is_none() && table.rows.is_empty() {
+            return self.destination.write_human(b"");
+        }
         let width = self
             .destination
             .options
             .terminal
             .width
             .unwrap_or(table.fallback_width);
-        let mut output = Vec::new();
-        for line in adaptive_lines(table, width, self.destination.options.terminal.is_terminal) {
-            for (index, (text, token)) in line.cells.iter().enumerate() {
-                if index > 0 {
-                    output.push(b' ');
-                }
-                output.extend_from_slice(self.render(token, text).as_bytes());
-            }
-            output.push(b'\n');
-        }
-        self.destination.write_human(&output)
+        self.doc(&table.to_doc(width, self.destination.options.terminal.is_terminal))
     }
 
     fn render_spans(&self, spans: &[Span], output: &mut Vec<u8>) {
@@ -419,53 +664,436 @@ impl HumanWriter {
         )
     }
 
-    fn render_layout(&self, events: &[LayoutEvent<'_>]) -> Vec<u8> {
-        let mut output = Vec::new();
-        let mut pending_text = String::new();
-        let mut pending_token: Option<&TokenId> = None;
-        let default = default_token();
-
-        for (index, event) in events.iter().enumerate() {
-            match event {
-                LayoutEvent::Text { text, token } => {
-                    let token = (*token).unwrap_or(&default);
-                    if pending_token.is_some_and(|current| current != token) {
-                        flush_run(self, &mut output, &mut pending_text, &mut pending_token);
-                    }
-                    pending_token = Some(token);
-                    pending_text.push_str(text);
-                }
-                LayoutEvent::Newline { indent } => {
-                    flush_run(self, &mut output, &mut pending_text, &mut pending_token);
-                    output.push(b'\n');
-                    if events.get(index + 1).is_some_and(
-                        |next| matches!(next, LayoutEvent::Text { text, .. } if !text.is_empty()),
-                    ) {
-                        output.extend_from_slice(&vec![b' '; usize::from(*indent)]);
-                    }
-                }
-            }
+    fn render_prepared(
+        &mut self,
+        doc: &PreparedDoc,
+        options: HumanLayoutOptions,
+        mode: laidout::WorkspaceMode,
+        handoff: bool,
+    ) -> Result<(), HumanRenderError> {
+        let width = self
+            .destination
+            .options
+            .terminal
+            .width
+            .unwrap_or(DEFAULT_LAYOUT_WIDTH);
+        let width = NonZeroU32::from(width);
+        let Self {
+            destination,
+            theme,
+            layout,
+            ansi,
+            ansi_limit,
+            active_run,
+            deferred_indent,
+            last_was_newline,
+        } = self;
+        layout.set_mode(mode);
+        let mut attempt = HumanRenderAttempt::new(
+            ansi,
+            ansi_limit,
+            active_run,
+            deferred_indent,
+            last_was_newline,
+            mode,
+        );
+        let selected = laidout::solve_into(doc.inner(), render_options(width, options), layout)
+            .map_err(map_render_error)
+            .map_err(HumanRenderError::Layout)?;
+        let mut visitor = AnsiVisitor {
+            attempt: &mut attempt,
+            theme,
+            depth: destination.options.terminal.color_depth,
+            color_enabled: destination.color_enabled,
+            stream: destination.stream,
+        };
+        selected
+            .visit(&mut visitor)
+            .map_err(map_visit_error)
+            .map_err(HumanRenderError::Layout)?;
+        attempt.finish().map_err(HumanRenderError::Layout)?;
+        if handoff {
+            destination
+                .write_human(attempt.bytes())
+                .map_err(HumanRenderError::Destination)?;
         }
-        flush_run(self, &mut output, &mut pending_text, &mut pending_token);
-        output
+        Ok(())
+    }
+
+    fn clear_ansi_state(&mut self) {
+        self.ansi.clear();
+        self.active_run = None;
+        self.deferred_indent = None;
+        self.last_was_newline = false;
     }
 }
 
-fn flush_run(
-    writer: &HumanWriter,
-    output: &mut Vec<u8>,
-    text: &mut String,
-    token: &mut Option<&TokenId>,
-) {
-    if text.is_empty() {
-        *token = None;
-        return;
+struct HumanRenderAttempt<'a> {
+    output: &'a mut Vec<u8>,
+    limit: &'a mut usize,
+    active_run: &'a mut Option<ActiveAnsiRun>,
+    deferred_indent: &'a mut Option<u32>,
+    last_was_newline: &'a mut bool,
+    mode: laidout::WorkspaceMode,
+}
+
+impl<'a> HumanRenderAttempt<'a> {
+    fn new(
+        output: &'a mut Vec<u8>,
+        limit: &'a mut usize,
+        active_run: &'a mut Option<ActiveAnsiRun>,
+        deferred_indent: &'a mut Option<u32>,
+        last_was_newline: &'a mut bool,
+        mode: laidout::WorkspaceMode,
+    ) -> Self {
+        output.clear();
+        *active_run = None;
+        *deferred_indent = None;
+        *last_was_newline = false;
+        Self {
+            output,
+            limit,
+            active_run,
+            deferred_indent,
+            last_was_newline,
+            mode,
+        }
     }
-    let default = default_token();
-    let resolved_token = (*token).unwrap_or(&default);
-    output.extend_from_slice(writer.render(resolved_token, text).as_bytes());
-    text.clear();
-    *token = None;
+
+    fn bytes(&self) -> &[u8] {
+        self.output
+    }
+
+    fn finish(&mut self) -> Result<(), HumanLayoutError> {
+        self.close_run()?;
+        *self.deferred_indent = None;
+        if !*self.last_was_newline {
+            self.append(b"\n")?;
+            *self.last_was_newline = true;
+        }
+        Ok(())
+    }
+
+    fn text(
+        &mut self,
+        annotation: laidout::AnnotationId,
+        style: TokenStyle,
+        text: &str,
+        depth: ColorDepth,
+        color_enabled: bool,
+        stream: Stream,
+    ) -> Result<(), HumanLayoutError> {
+        if text.is_empty() {
+            return Ok(());
+        }
+        if let Some(indent) = *self.deferred_indent {
+            self.append_spaces(indent)?;
+            *self.deferred_indent = None;
+        }
+        if self
+            .active_run
+            .is_some_and(|active| active.annotation != annotation)
+        {
+            self.close_run()?;
+        }
+        if self.active_run.is_none() {
+            let encoding = style_encoding_for_style(style, depth, color_enabled, stream);
+            self.append(encoding.prefix())?;
+            *self.active_run = Some(ActiveAnsiRun {
+                annotation,
+                reset_count: encoding.reset_count(),
+            });
+        }
+        self.append(text.as_bytes())?;
+        *self.last_was_newline = false;
+        Ok(())
+    }
+
+    fn plain_text(&mut self, text: &str) -> Result<(), HumanLayoutError> {
+        if text.is_empty() {
+            return Ok(());
+        }
+        debug_assert!(self.active_run.is_none());
+        if let Some(indent) = *self.deferred_indent {
+            self.append_spaces(indent)?;
+            *self.deferred_indent = None;
+        }
+        self.append(text.as_bytes())?;
+        *self.last_was_newline = false;
+        Ok(())
+    }
+
+    fn newline(&mut self, indent: u32) -> Result<(), HumanLayoutError> {
+        self.close_run()?;
+        *self.deferred_indent = None;
+        self.append(b"\n")?;
+        *self.deferred_indent = Some(indent);
+        *self.last_was_newline = true;
+        Ok(())
+    }
+
+    fn close_run(&mut self) -> Result<(), HumanLayoutError> {
+        let Some(active) = self.active_run.take() else {
+            return Ok(());
+        };
+        for _ in 0..active.reset_count {
+            self.append(b"\x1b[0m")?;
+        }
+        Ok(())
+    }
+
+    fn append_spaces(&mut self, indent: u32) -> Result<(), HumanLayoutError> {
+        let additional =
+            usize::try_from(indent).map_err(|_| HumanLayoutError::AnsiSizeOverflow {
+                current: self.output.len(),
+                additional: usize::MAX,
+            })?;
+        let required = self.ensure(additional)?;
+        self.output.resize(required, b' ');
+        Ok(())
+    }
+
+    fn append(&mut self, bytes: &[u8]) -> Result<(), HumanLayoutError> {
+        let required = self.ensure(bytes.len())?;
+        debug_assert_eq!(required, self.output.len() + bytes.len());
+        self.output.extend_from_slice(bytes);
+        Ok(())
+    }
+
+    fn ensure(&mut self, additional: usize) -> Result<usize, HumanLayoutError> {
+        let current = self.output.len();
+        let required =
+            current
+                .checked_add(additional)
+                .ok_or(HumanLayoutError::AnsiSizeOverflow {
+                    current,
+                    additional,
+                })?;
+        if required <= *self.limit && required <= self.output.capacity() {
+            return Ok(required);
+        }
+        if self.mode == laidout::WorkspaceMode::Fixed {
+            return Err(HumanLayoutError::WorkspaceExhausted {
+                resource: HumanWorkspaceResource::AnsiBytes,
+                capacity: *self.limit,
+                required,
+            });
+        }
+        if required > self.output.capacity() {
+            self.output
+                .try_reserve_exact(required - current)
+                .map_err(|source| HumanLayoutError::WorkspaceGrowthFailed {
+                    resource: HumanWorkspaceResource::AnsiBytes,
+                    capacity: *self.limit,
+                    required,
+                    source,
+                })?;
+        }
+        *self.limit = (*self.limit).max(required);
+        Ok(required)
+    }
+}
+
+impl Drop for HumanRenderAttempt<'_> {
+    fn drop(&mut self) {
+        self.output.clear();
+        *self.active_run = None;
+        *self.deferred_indent = None;
+        *self.last_was_newline = false;
+    }
+}
+
+struct AnsiVisitor<'attempt, 'state> {
+    attempt: &'attempt mut HumanRenderAttempt<'state>,
+    theme: &'attempt Theme,
+    depth: ColorDepth,
+    color_enabled: bool,
+    stream: Stream,
+}
+
+impl laidout::LayoutVisitor<TokenId> for AnsiVisitor<'_, '_> {
+    type Error = HumanLayoutError;
+
+    fn text(
+        &mut self,
+        text: &str,
+        annotations: laidout::ActiveAnnotations<'_, TokenId>,
+    ) -> Result<(), Self::Error> {
+        if !self.color_enabled {
+            return self.attempt.plain_text(text);
+        }
+        let (annotation, token) = annotations
+            .innermost()
+            .expect("Termosaic preparation installs a default token annotation");
+        let style = self.theme.resolve(token);
+        self.attempt.text(
+            annotation,
+            style,
+            text,
+            self.depth,
+            self.color_enabled,
+            self.stream,
+        )
+    }
+
+    fn newline(
+        &mut self,
+        indent: u32,
+        _annotations: laidout::ActiveAnnotations<'_, TokenId>,
+    ) -> Result<(), Self::Error> {
+        self.attempt.newline(indent)
+    }
+}
+
+fn to_laidout_capacity(capacity: HumanRenderCapacity) -> laidout::RenderCapacity {
+    laidout::RenderCapacity {
+        fast: laidout::FastSolveCapacity {
+            work_items: capacity.fast.work_items,
+        },
+        exact: laidout::ExactSolveCapacity {
+            memo_entries: capacity.exact.memo_entries,
+            retained_candidates: capacity.exact.retained_candidates,
+            frontier_scratch: capacity.exact.frontier_scratch,
+            work_items: capacity.exact.work_items,
+        },
+        plan_nodes: capacity.plan_nodes,
+        visit: laidout::VisitCapacity {
+            work_items: capacity.visit.work_items,
+            annotation_depth: capacity.visit.annotation_depth,
+        },
+        materialize: laidout::MaterializeCapacity {
+            output_bytes: 0,
+            spans: 0,
+        },
+    }
+}
+
+fn from_laidout_capacity(
+    capacity: laidout::RenderCapacity,
+    ansi_bytes: usize,
+) -> HumanRenderCapacity {
+    HumanRenderCapacity {
+        fast: HumanFastCapacity {
+            work_items: capacity.fast.work_items,
+        },
+        exact: HumanExactCapacity {
+            memo_entries: capacity.exact.memo_entries,
+            retained_candidates: capacity.exact.retained_candidates,
+            frontier_scratch: capacity.exact.frontier_scratch,
+            work_items: capacity.exact.work_items,
+        },
+        plan_nodes: capacity.plan_nodes,
+        visit: HumanVisitCapacity {
+            work_items: capacity.visit.work_items,
+            annotation_depth: capacity.visit.annotation_depth,
+        },
+        ansi_bytes,
+    }
+}
+
+fn map_workspace_resource(resource: laidout::WorkspaceResource) -> HumanWorkspaceResource {
+    match resource {
+        laidout::WorkspaceResource::FastWorkItems => HumanWorkspaceResource::FastWorkItems,
+        laidout::WorkspaceResource::ExactWorkItems => HumanWorkspaceResource::ExactWorkItems,
+        laidout::WorkspaceResource::MemoEntries => HumanWorkspaceResource::MemoEntries,
+        laidout::WorkspaceResource::RetainedCandidates => {
+            HumanWorkspaceResource::RetainedCandidates
+        }
+        laidout::WorkspaceResource::FrontierScratch => HumanWorkspaceResource::FrontierScratch,
+        laidout::WorkspaceResource::PlanNodes => HumanWorkspaceResource::PlanNodes,
+        laidout::WorkspaceResource::VisitWorkItems => HumanWorkspaceResource::VisitWorkItems,
+        laidout::WorkspaceResource::AnnotationDepth => HumanWorkspaceResource::AnnotationDepth,
+        laidout::WorkspaceResource::OutputBytes => HumanWorkspaceResource::OutputBytes,
+        laidout::WorkspaceResource::Spans => HumanWorkspaceResource::Spans,
+    }
+}
+
+fn map_solve_counter(counter: laidout::SolveCounter) -> HumanSolveCounter {
+    match counter {
+        laidout::SolveCounter::WorkItems => HumanSolveCounter::WorkItems,
+        laidout::SolveCounter::FitChecks => HumanSolveCounter::FitChecks,
+        laidout::SolveCounter::MemoHits => HumanSolveCounter::MemoHits,
+        laidout::SolveCounter::MemoMisses => HumanSolveCounter::MemoMisses,
+        laidout::SolveCounter::CandidatesGenerated => HumanSolveCounter::CandidatesGenerated,
+        laidout::SolveCounter::CandidatesPruned => HumanSolveCounter::CandidatesPruned,
+    }
+}
+
+fn map_reserve_error(error: laidout::ReserveError) -> HumanReserveError {
+    match error {
+        laidout::ReserveError::CapacityOverflow {
+            resource,
+            requested,
+        } => HumanReserveError::CapacityOverflow {
+            resource: map_workspace_resource(resource),
+            requested,
+        },
+        laidout::ReserveError::Allocation {
+            resource,
+            requested,
+            source,
+        } => HumanReserveError::Allocation {
+            resource: map_workspace_resource(resource),
+            requested,
+            source,
+        },
+    }
+}
+
+fn map_render_error(error: laidout::RenderError) -> HumanLayoutError {
+    match error {
+        laidout::RenderError::WorkspaceCapacityOverflow {
+            resource,
+            required,
+            maximum,
+            ..
+        } => HumanLayoutError::WorkspaceCapacityOverflow {
+            resource: map_workspace_resource(resource),
+            required,
+            maximum,
+        },
+        laidout::RenderError::WorkspaceExhausted {
+            resource,
+            capacity,
+            required,
+            ..
+        } => HumanLayoutError::WorkspaceExhausted {
+            resource: map_workspace_resource(resource),
+            capacity,
+            required,
+        },
+        laidout::RenderError::WorkspaceGrowthFailed {
+            resource,
+            capacity,
+            required,
+            source,
+            ..
+        } => HumanLayoutError::WorkspaceGrowthFailed {
+            resource: map_workspace_resource(resource),
+            capacity,
+            required,
+            source,
+        },
+        laidout::RenderError::StatisticsOverflow {
+            counter,
+            required,
+            maximum,
+            ..
+        } => HumanLayoutError::StatisticsOverflow {
+            counter: map_solve_counter(counter),
+            required,
+            maximum,
+        },
+        laidout::RenderError::CostDomainViolation => HumanLayoutError::CostDomainViolation,
+        laidout::RenderError::CostWitnessMismatch => HumanLayoutError::CostWitnessMismatch,
+    }
+}
+
+fn map_visit_error(error: laidout::VisitError<HumanLayoutError>) -> HumanLayoutError {
+    match error {
+        laidout::VisitError::Workspace(error) => map_render_error(error),
+        laidout::VisitError::Visitor(error) => error,
+    }
 }
 
 pub struct MachineTextWriter {
@@ -521,6 +1149,14 @@ impl MachineTextWriter {
         value: &T,
     ) -> Result<(), JsonOutputError> {
         self.write_json(value, JsonStyle::Compact)
+    }
+
+    #[cfg(feature = "json")]
+    pub fn write_ndjson<T: serde::Serialize + ?Sized>(
+        &mut self,
+        value: &T,
+    ) -> Result<(), JsonOutputError> {
+        self.write_json_line(value)
     }
 }
 
@@ -613,6 +1249,8 @@ pub enum ConsoleError {
     #[cfg(feature = "progress")]
     #[error("stderr already has an active progress handle")]
     ProgressAlreadyActive,
+    #[error(transparent)]
+    HumanLayout(HumanLayoutError),
     #[error("failed to write {stream:?}: {source}")]
     Write {
         stream: Stream,

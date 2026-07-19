@@ -93,6 +93,77 @@ impl TokenStyle {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum StyleValue<T> {
+    #[default]
+    Inherit,
+    Set(T),
+    Clear,
+}
+
+/// A partial style applied on top of less-specific and outer semantic rules.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ThemeRule {
+    foreground: StyleValue<Color>,
+    bold: Option<bool>,
+    dim: Option<bool>,
+    underline: Option<bool>,
+}
+
+impl ThemeRule {
+    pub const fn new() -> Self {
+        Self {
+            foreground: StyleValue::Inherit,
+            bold: None,
+            dim: None,
+            underline: None,
+        }
+    }
+
+    pub const fn with_foreground(mut self, color: Color) -> Self {
+        self.foreground = StyleValue::Set(color);
+        self
+    }
+
+    pub const fn clear_foreground(mut self) -> Self {
+        self.foreground = StyleValue::Clear;
+        self
+    }
+
+    pub const fn with_bold(mut self, value: bool) -> Self {
+        self.bold = Some(value);
+        self
+    }
+
+    pub const fn with_dim(mut self, value: bool) -> Self {
+        self.dim = Some(value);
+        self
+    }
+
+    pub const fn with_underline(mut self, value: bool) -> Self {
+        self.underline = Some(value);
+        self
+    }
+
+    const fn apply(self, mut style: TokenStyle) -> TokenStyle {
+        match self.foreground {
+            StyleValue::Inherit => {}
+            StyleValue::Set(color) => style.foreground = Some(color),
+            StyleValue::Clear => style.foreground = None,
+        }
+        if let Some(value) = self.bold {
+            style.bold = value;
+        }
+        if let Some(value) = self.dim {
+            style.dim = value;
+        }
+        if let Some(value) = self.underline {
+            style.underline = value;
+        }
+        style
+    }
+}
+
 /// Validated theme name.
 #[derive(Clone, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct ThemeName(String);
@@ -166,7 +237,22 @@ pub struct Theme(Arc<ThemeData>);
 
 struct ThemeData {
     name: ThemeName,
-    rules: BTreeMap<TokenId, TokenStyle>,
+    rules: BTreeMap<TokenId, ThemeEntry>,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum ThemeEntry {
+    Replace(TokenStyle),
+    Patch(ThemeRule),
+}
+
+impl ThemeEntry {
+    const fn apply(self, style: TokenStyle) -> TokenStyle {
+        match self {
+            Self::Replace(replacement) => replacement,
+            Self::Patch(rule) => rule.apply(style),
+        }
+    }
 }
 
 impl fmt::Debug for Theme {
@@ -199,18 +285,35 @@ impl Theme {
     }
 
     pub fn resolve(&self, token: &TokenId) -> TokenStyle {
-        for ancestor in token.ancestors() {
-            if let Some(style) = self.0.rules.get(ancestor) {
-                return *style;
+        self.resolve_stack([token])
+    }
+
+    /// Resolve a structural semantic stack from outermost to innermost.
+    pub fn resolve_stack<'a>(&self, tokens: impl IntoIterator<Item = &'a TokenId>) -> TokenStyle {
+        let mut style = TokenStyle::default();
+        if let Some(rule) = self.0.rules.get(tokens::TEXT.as_str()) {
+            style = rule.apply(style);
+        }
+        for token in tokens {
+            let value = token.as_str();
+            for (index, byte) in value.bytes().enumerate() {
+                if byte == b'.'
+                    && let Some(rule) = self.0.rules.get(&value[..index])
+                {
+                    style = rule.apply(style);
+                }
+            }
+            if let Some(rule) = self.0.rules.get(value) {
+                style = rule.apply(style);
             }
         }
-        self.0.rules.get(&tokens::TEXT).copied().unwrap_or_default()
+        style
     }
 }
 
 pub struct ThemeBuilder {
     name: String,
-    rules: BTreeMap<TokenId, TokenStyle>,
+    rules: BTreeMap<TokenId, ThemeEntry>,
 }
 
 impl ThemeBuilder {
@@ -218,7 +321,15 @@ impl ThemeBuilder {
         if self.rules.contains_key(&token) {
             return Err(ThemeError::DuplicateRule { token });
         }
-        self.rules.insert(token, style);
+        self.rules.insert(token, ThemeEntry::Replace(style));
+        Ok(self)
+    }
+
+    pub fn patch(mut self, token: TokenId, rule: ThemeRule) -> Result<Self, ThemeError> {
+        if self.rules.contains_key(&token) {
+            return Err(ThemeError::DuplicateRule { token });
+        }
+        self.rules.insert(token, ThemeEntry::Patch(rule));
         Ok(self)
     }
 
@@ -226,7 +337,15 @@ impl ThemeBuilder {
         let Some(existing) = self.rules.get_mut(&token) else {
             return Err(ThemeError::MissingOverrideTarget { token });
         };
-        *existing = style;
+        *existing = ThemeEntry::Replace(style);
+        Ok(self)
+    }
+
+    pub fn override_patch(mut self, token: TokenId, rule: ThemeRule) -> Result<Self, ThemeError> {
+        let Some(existing) = self.rules.get_mut(&token) else {
+            return Err(ThemeError::MissingOverrideTarget { token });
+        };
+        *existing = ThemeEntry::Patch(rule);
         Ok(self)
     }
 
@@ -301,7 +420,7 @@ pub enum ThemeCatalogError {
 fn static_theme(name: &'static str, rules: &[(TokenId, TokenStyle)]) -> Theme {
     let mut entries = BTreeMap::new();
     for (token, style) in rules {
-        entries.insert(token.clone(), *style);
+        entries.insert(token.clone(), ThemeEntry::Replace(*style));
     }
     Theme(Arc::new(ThemeData {
         name: ThemeName(name.to_owned()),
@@ -323,7 +442,7 @@ const fn rgb(red: u8, green: u8, blue: u8, fallback: AnsiColor) -> Color {
 }
 
 fn semantic_theme(name: &'static str, palette: Palette) -> Theme {
-    static_theme(
+    let mut theme = static_theme(
         name,
         &[
             (tokens::TEXT, TokenStyle::default()),
@@ -333,11 +452,41 @@ fn semantic_theme(name: &'static str, palette: Palette) -> Theme {
             (tokens::TEXT_LINK, TokenStyle::underlined(palette.link)),
             (tokens::TEXT_LABEL, TokenStyle::bold(palette.accent)),
             (tokens::TEXT_MUTED, TokenStyle::foreground(palette.muted)),
+            (tokens::TEXT_COMMENT, TokenStyle::foreground(palette.muted)),
+            (tokens::LIST_MARKER, TokenStyle::foreground(palette.muted)),
             (tokens::TABLE_HEADER, TokenStyle::bold(palette.heading)),
             (tokens::SYNTAX_CODE, TokenStyle::foreground(palette.code)),
             (tokens::SYNTAX_KEYWORD, TokenStyle::bold(palette.accent)),
             (
                 tokens::SYNTAX_COMMENT,
+                TokenStyle::foreground(palette.muted),
+            ),
+            (tokens::SYNTAX_STRING, TokenStyle::foreground(palette.code)),
+            (
+                tokens::SYNTAX_STRING_ESCAPE,
+                TokenStyle::bold(palette.accent),
+            ),
+            (tokens::SYNTAX_NUMBER, TokenStyle::foreground(palette.info)),
+            (tokens::SYNTAX_BOOLEAN, TokenStyle::bold(palette.info)),
+            (
+                tokens::SYNTAX_CONSTANT,
+                TokenStyle::foreground(palette.info),
+            ),
+            (
+                tokens::SYNTAX_FUNCTION,
+                TokenStyle::foreground(palette.entity),
+            ),
+            (
+                tokens::SYNTAX_PROPERTY,
+                TokenStyle::foreground(palette.entity),
+            ),
+            (tokens::SYNTAX_TYPE, TokenStyle::bold(palette.info)),
+            (
+                tokens::SYNTAX_OPERATOR,
+                TokenStyle::foreground(palette.accent),
+            ),
+            (
+                tokens::SYNTAX_PUNCTUATION,
                 TokenStyle::foreground(palette.muted),
             ),
             (tokens::PROMPT, TokenStyle::bold(palette.accent)),
@@ -364,9 +513,43 @@ fn semantic_theme(name: &'static str, palette: Palette) -> Theme {
             (tokens::STATUS_INFO, TokenStyle::bold(palette.info)),
             (tokens::STATUS_WARNING, TokenStyle::bold(palette.warning)),
             (tokens::STATUS_ERROR, TokenStyle::bold(palette.error)),
+            (
+                tokens::DIAGNOSTIC_NOTE,
+                TokenStyle::foreground(palette.muted),
+            ),
+            (tokens::DIAGNOSTIC_INFO, TokenStyle::bold(palette.info)),
+            (
+                tokens::DIAGNOSTIC_WARNING,
+                TokenStyle::bold(palette.warning),
+            ),
+            (tokens::DIAGNOSTIC_ERROR, TokenStyle::bold(palette.error)),
             (tokens::PROGRESS, TokenStyle::bold(palette.info)),
         ],
-    )
+    );
+    let rules = &mut Arc::get_mut(&mut theme.0)
+        .expect("new semantic theme is uniquely owned")
+        .rules;
+    rules.insert(
+        tokens::PAIR_KEY,
+        ThemeEntry::Patch(ThemeRule::new().with_bold(true)),
+    );
+    rules.insert(
+        tokens::PAIR_LABEL,
+        ThemeEntry::Patch(ThemeRule::new().with_bold(true)),
+    );
+    rules.insert(
+        tokens::DIAGNOSTIC_LABEL,
+        ThemeEntry::Patch(ThemeRule::new().with_bold(true)),
+    );
+    rules.insert(
+        tokens::DIAGNOSTIC_CODE,
+        ThemeEntry::Patch(ThemeRule::new().with_bold(true)),
+    );
+    rules.insert(
+        tokens::DIAGNOSTIC_HINT,
+        ThemeEntry::Patch(ThemeRule::new().with_dim(true)),
+    );
+    theme
 }
 
 #[derive(Clone, Copy)]

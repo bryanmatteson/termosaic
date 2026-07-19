@@ -1,6 +1,28 @@
-use console::{Attribute, Color as BackendColor, Style};
-
 use crate::{AnsiColor, Color, ColorDepth, Stream, Theme, TokenId, TokenStyle};
+
+const ESC: &[u8] = b"\x1b[";
+const RESET: &[u8] = b"\x1b[0m";
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) struct StyleEncoding {
+    prefix: [u8; 64],
+    prefix_len: u8,
+    reset_count: u8,
+}
+
+impl StyleEncoding {
+    pub(crate) fn prefix(&self) -> &[u8] {
+        &self.prefix[..usize::from(self.prefix_len)]
+    }
+
+    pub(crate) const fn reset_count(&self) -> u8 {
+        self.reset_count
+    }
+
+    pub(crate) const fn suffix_len(&self) -> usize {
+        RESET.len() * self.reset_count as usize
+    }
+}
 
 pub(crate) fn render_text(
     theme: &Theme,
@@ -13,36 +35,53 @@ pub(crate) fn render_text(
     if !color_enabled || text.is_empty() {
         return text.to_owned();
     }
-    let token_style = theme.resolve(token);
-    let Some((style, explicit_bright_ansi)) = backend_style(token_style, depth, stream) else {
+    let encoding = style_encoding(theme, token, depth, color_enabled, stream);
+    if encoding.prefix_len == 0 {
         return text.to_owned();
-    };
-    let rendered = style.apply_to(text).to_string();
-    match explicit_bright_ansi {
-        Some(code) => format!("\x1b[{code}m{rendered}\x1b[0m"),
-        None => rendered,
     }
+    let mut output =
+        Vec::with_capacity(encoding.prefix().len() + text.len() + encoding.suffix_len());
+    output.extend_from_slice(encoding.prefix());
+    output.extend_from_slice(text.as_bytes());
+    for _ in 0..encoding.reset_count() {
+        output.extend_from_slice(RESET);
+    }
+    String::from_utf8(output).expect("ANSI rendering preserves UTF-8")
 }
 
-fn backend_style(
+pub(crate) fn style_encoding(
+    theme: &Theme,
+    token: &TokenId,
+    depth: ColorDepth,
+    color_enabled: bool,
+    _stream: Stream,
+) -> StyleEncoding {
+    let style = theme.resolve(token);
+    style_encoding_for_style(style, depth, color_enabled, _stream)
+}
+
+pub(crate) fn style_encoding_for_style(
     style: TokenStyle,
     depth: ColorDepth,
-    stream: Stream,
-) -> Option<(Style, Option<u8>)> {
-    if style == TokenStyle::default() {
-        return None;
+    color_enabled: bool,
+    _stream: Stream,
+) -> StyleEncoding {
+    if !color_enabled || style == TokenStyle::default() {
+        return StyleEncoding {
+            prefix: [0; 64],
+            prefix_len: 0,
+            reset_count: 0,
+        };
     }
 
-    let mut backend = match stream {
-        Stream::Stdout => Style::new().for_stdout(),
-        Stream::Stderr => Style::new().for_stderr(),
-    }
-    .force_styling(true);
-
-    let mut explicit_bright_ansi = None;
+    let mut encoding = StyleEncoding {
+        prefix: [0; 64],
+        prefix_len: 0,
+        reset_count: 1,
+    };
     if let Some(foreground) = style.foreground {
-        (backend, explicit_bright_ansi) = match foreground {
-            Color::Ansi(color) => apply_ansi(backend, color),
+        match foreground {
+            Color::Ansi(color) => push_ansi_color(&mut encoding, color),
             Color::Rgb {
                 red,
                 green,
@@ -50,51 +89,88 @@ fn backend_style(
                 fallback,
             } => match depth {
                 ColorDepth::TrueColor => {
-                    (backend.fg(BackendColor::TrueColor(red, green, blue)), None)
+                    push_color_values(&mut encoding, &[38, 2, red, green, blue])
                 }
-                ColorDepth::Ansi256 => (
-                    backend.fg(BackendColor::Color256(quantize_ansi256(red, green, blue))),
-                    None,
-                ),
-                ColorDepth::Ansi16 => apply_ansi(backend, fallback),
+                ColorDepth::Ansi256 => {
+                    push_color_values(&mut encoding, &[38, 5, quantize_ansi256(red, green, blue)])
+                }
+                ColorDepth::Ansi16 => push_ansi_color(&mut encoding, fallback),
             },
-        };
+        }
     }
     if style.bold {
-        backend = backend.attr(Attribute::Bold);
+        push_sequence(&mut encoding, 1);
     }
     if style.dim {
-        backend = backend.attr(Attribute::Dim);
+        push_sequence(&mut encoding, 2);
     }
     if style.underline {
-        backend = backend.attr(Attribute::Underlined);
+        push_sequence(&mut encoding, 4);
     }
-    Some((backend, explicit_bright_ansi))
+    encoding
 }
 
-fn apply_ansi(style: Style, color: AnsiColor) -> (Style, Option<u8>) {
-    let (color, bright_code) = match color {
-        AnsiColor::Black => (BackendColor::Black, None),
-        AnsiColor::Red => (BackendColor::Red, None),
-        AnsiColor::Green => (BackendColor::Green, None),
-        AnsiColor::Yellow => (BackendColor::Yellow, None),
-        AnsiColor::Blue => (BackendColor::Blue, None),
-        AnsiColor::Magenta => (BackendColor::Magenta, None),
-        AnsiColor::Cyan => (BackendColor::Cyan, None),
-        AnsiColor::White => (BackendColor::White, None),
-        AnsiColor::BrightBlack => (BackendColor::Black, Some(90)),
-        AnsiColor::BrightRed => (BackendColor::Red, Some(91)),
-        AnsiColor::BrightGreen => (BackendColor::Green, Some(92)),
-        AnsiColor::BrightYellow => (BackendColor::Yellow, Some(93)),
-        AnsiColor::BrightBlue => (BackendColor::Blue, Some(94)),
-        AnsiColor::BrightMagenta => (BackendColor::Magenta, Some(95)),
-        AnsiColor::BrightCyan => (BackendColor::Cyan, Some(96)),
-        AnsiColor::BrightWhite => (BackendColor::White, Some(97)),
+fn push_ansi_color(encoding: &mut StyleEncoding, color: AnsiColor) {
+    let (normal, bright) = match color {
+        AnsiColor::Black => (30, None),
+        AnsiColor::Red => (31, None),
+        AnsiColor::Green => (32, None),
+        AnsiColor::Yellow => (33, None),
+        AnsiColor::Blue => (34, None),
+        AnsiColor::Magenta => (35, None),
+        AnsiColor::Cyan => (36, None),
+        AnsiColor::White => (37, None),
+        AnsiColor::BrightBlack => (30, Some(90)),
+        AnsiColor::BrightRed => (31, Some(91)),
+        AnsiColor::BrightGreen => (32, Some(92)),
+        AnsiColor::BrightYellow => (33, Some(93)),
+        AnsiColor::BrightBlue => (34, Some(94)),
+        AnsiColor::BrightMagenta => (35, Some(95)),
+        AnsiColor::BrightCyan => (36, Some(96)),
+        AnsiColor::BrightWhite => (37, Some(97)),
     };
-    match bright_code {
-        Some(code) => (style, Some(code)),
-        None => (style.fg(color), None),
+    if let Some(bright) = bright {
+        push_sequence(encoding, bright);
+        encoding.reset_count = 2;
     }
+    push_sequence(encoding, normal);
+}
+
+fn push_color_values(encoding: &mut StyleEncoding, values: &[u8]) {
+    push_bytes(encoding, ESC);
+    for (index, value) in values.iter().copied().enumerate() {
+        if index != 0 {
+            push_bytes(encoding, b";");
+        }
+        push_decimal(encoding, value);
+    }
+    push_bytes(encoding, b"m");
+}
+
+fn push_sequence(encoding: &mut StyleEncoding, value: u8) {
+    push_bytes(encoding, ESC);
+    push_decimal(encoding, value);
+    push_bytes(encoding, b"m");
+}
+
+fn push_decimal(encoding: &mut StyleEncoding, value: u8) {
+    let hundreds = value / 100;
+    let tens = (value / 10) % 10;
+    let ones = value % 10;
+    if hundreds != 0 {
+        push_bytes(encoding, &[b'0' + hundreds]);
+        push_bytes(encoding, &[b'0' + tens]);
+    } else if tens != 0 {
+        push_bytes(encoding, &[b'0' + tens]);
+    }
+    push_bytes(encoding, &[b'0' + ones]);
+}
+
+fn push_bytes(encoding: &mut StyleEncoding, bytes: &[u8]) {
+    let start = usize::from(encoding.prefix_len);
+    let end = start + bytes.len();
+    encoding.prefix[start..end].copy_from_slice(bytes);
+    encoding.prefix_len = u8::try_from(end).expect("style prefix fits fixed encoder");
 }
 
 /// Deterministically quantize RGB into xterm indices 16 through 255.

@@ -1,0 +1,39 @@
+# Changelog
+
+All notable changes to Termosaic are documented here.
+
+## 0.2.0 - 2026-07-19
+
+### Added
+
+- Prepared human documents with reusable Growable and zero-allocation Fixed
+  rendering workspaces.
+- Fast and Exact layout strategies backed by the standalone Laidout kernel.
+- Native semantic components for diagnostics, lists, pairs, tables, structured
+  text, syntax tokens, and customizable default themes.
+- Adaptive semantic pretty-JSON, validated NDJSON, word wrapping, fixed-width
+  text, line, and word formatters.
+- The `termosaic-tree-sitter` integration crate for highlighted or structurally
+  formatted syntax trees.
+
+### Changed
+
+- `Doc` is now an opaque semantic document constructed through methods rather
+  than public enum variants.
+- Human preparation, reservation, layout, and rendering failures use distinct
+  Termosaic-owned error types.
+- Fast fitting is display-column accurate, including zero-width text.
+
+### Compatibility
+
+This is a breaking pre-1.0 release. See
+[`docs/migration-0.2.md`](docs/migration-0.2.md) for constructor, error,
+rendering, and dependency migration guidance.
+
+## 0.1.1 - 2026-07-18
+
+- Removed repository-root tool auto-loading that interfered with Git consumers.
+
+## 0.1.0 - 2026-07-18
+
+- Initial standalone Termosaic release.

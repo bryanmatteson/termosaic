@@ -1,0 +1,21 @@
+schema_version = 1
+baseline_version = "0.1.1"
+candidate_version = "0.2.0"
+
+[[direct_change]]
+package = "laidout"
+kind = "add"
+version = "0.2.0"
+
+[[direct_change]]
+package = "console"
+kind = "pin"
+version = "0.16.4"
+
+[[dev_change]]
+package = "static_assertions"
+kind = "add"
+
+[[dev_change]]
+package = "trybuild"
+kind = "add"

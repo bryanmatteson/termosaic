@@ -1,0 +1,5 @@
+error[E0599]: no method named `doc` found for mutable reference `&mut MachineTextWriter` in the current scope
+ --> tests/ui/machine_writer_document.rs:4:12
+  |
+4 |     writer.doc(doc).unwrap();
+  |            ^^^ method not found in `&mut MachineTextWriter`

@@ -1,12 +1,14 @@
 [package]
 name = "termosaic"
-version = "0.1.1"
+version = "0.2.0"
 authors = ["Bryan Matteson"]
 edition = "2024"
+rust-version = "1.88"
 license = "MIT"
 description = "Semantic, structured output for human, machine-text, and opaque-byte destinations"
 repository = "https://github.com/bryanmatteson/termosaic"
 homepage = "https://github.com/bryanmatteson/termosaic"
+documentation = "https://docs.rs/termosaic"
 readme = "README.md"
 keywords = ["cli", "console", "output", "terminal", "themes"]
 categories = ["command-line-interface", "development-tools"]
@@ -20,8 +22,9 @@ adaptive-tables = ["dep:comfy-table"]
 
 [dependencies]
 comfy-table = { version = "7", default-features = false, features = ["_integration_test"], optional = true }
-console = "0.16.2"
+console = "=0.16.4"
 indicatif = { version = "0.17", optional = true }
+laidout = { version = "0.2.0", path = "../laidout" }
 serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", optional = true }
 thiserror = "2"
@@ -31,6 +34,17 @@ unicode-width = "0.2"
 [dev-dependencies]
 proptest = "1"
 serde_json = "1"
+static_assertions = "1"
 syn = { version = "2", features = ["extra-traits", "full"] }
 toml = "0.9"
+trybuild = "1"
 walkdir = "2"
+
+[[bench]]
+name = "human_doc"
+harness = false
+
+[workspace]
+members = ["crates/termosaic-tree-sitter"]
+default-members = ["."]
+resolver = "3"

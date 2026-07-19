@@ -1,29 +1,35 @@
-use std::num::{NonZeroU8, NonZeroU16};
+use std::borrow::Cow;
+use std::fmt;
+use std::num::{NonZeroU8, NonZeroU32};
 
-use unicode_segmentation::UnicodeSegmentation;
-use unicode_width::UnicodeWidthStr;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::{HumanText, TokenId, tokens};
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum Doc {
-    Text(HumanText),
-    Line,
-    SoftLine,
-    HardLine,
-    Concat(Vec<Doc>),
-    Group(Box<Doc>),
-    Fill(Vec<Doc>),
-    Nest(u16, Box<Doc>),
-    Token(TokenId, Box<Doc>),
+/// A semantic human-output document.
+#[derive(Clone, Eq, PartialEq)]
+pub struct Doc(laidout::Doc<TokenId>);
+
+impl fmt::Debug for Doc {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.debug_tuple("Doc").field(&self.0).finish()
+    }
 }
 
+/// A reusable dense document prepared for either layout strategy.
+#[derive(Clone)]
+pub struct PreparedDoc(laidout::PreparedDoc<TokenId>);
+
 impl Doc {
-    pub fn text(value: impl AsRef<str>) -> Doc {
-        Doc::Text(HumanText::sanitize(value))
+    pub fn empty() -> Self {
+        Self(laidout::Doc::empty())
     }
 
-    pub fn from_text(value: impl AsRef<str>, layout: TextLayout) -> Doc {
+    pub fn text(value: impl AsRef<str>) -> Self {
+        Self::from_human_text(HumanText::sanitize(value))
+    }
+
+    pub fn from_text(value: impl AsRef<str>, layout: TextLayout) -> Self {
         let normalized = normalize_line_endings(value.as_ref());
         match layout {
             TextLayout::Prose => prose_doc(&normalized),
@@ -31,35 +37,118 @@ impl Doc {
         }
     }
 
-    pub fn token(token: TokenId, doc: Doc) -> Doc {
-        Doc::Token(token, Box::new(doc))
+    pub fn line() -> Self {
+        Self(laidout::Doc::line())
     }
 
-    pub fn group(doc: Doc) -> Doc {
-        Doc::Group(Box::new(doc))
+    pub fn soft_line() -> Self {
+        Self(laidout::Doc::soft_line())
     }
 
-    pub fn nest(indent: u16, doc: Doc) -> Doc {
-        Doc::Nest(indent, Box::new(doc))
+    pub fn hard_line() -> Self {
+        Self(laidout::Doc::hard_line())
     }
 
-    pub fn concat(docs: impl IntoIterator<Item = Doc>) -> Doc {
-        Doc::Concat(docs.into_iter().collect())
+    pub fn token(token: TokenId, doc: Self) -> Self {
+        Self(laidout::Doc::annotate(token, doc.0))
     }
 
-    pub fn join(separator: Doc, docs: impl IntoIterator<Item = Doc>) -> Doc {
-        let mut joined = Vec::new();
-        for (index, doc) in docs.into_iter().enumerate() {
-            if index > 0 {
-                joined.push(separator.clone());
-            }
-            joined.push(doc);
+    /// Attach a semantic token stack, with the first token outermost.
+    pub fn tokens(tokens: impl IntoIterator<Item = TokenId>, mut doc: Self) -> Self {
+        let tokens = tokens.into_iter().collect::<Vec<_>>();
+        for token in tokens.into_iter().rev() {
+            doc = Self::token(token, doc);
         }
-        Doc::Concat(joined)
+        doc
     }
 
-    pub fn fill(docs: impl IntoIterator<Item = Doc>) -> Doc {
-        Doc::Fill(docs.into_iter().collect())
+    /// Construct sanitized text with one semantic token.
+    pub fn token_text(token: TokenId, value: impl AsRef<str>) -> Self {
+        Self::token(token, Self::text(value))
+    }
+
+    pub fn group(doc: Self) -> Self {
+        Self(laidout::Doc::group(doc.0))
+    }
+
+    pub fn fill(docs: impl IntoIterator<Item = Self>) -> Self {
+        Self(laidout::Doc::fill(docs.into_iter().map(|doc| doc.0)))
+    }
+
+    pub fn nest(indent: u16, doc: Self) -> Self {
+        Self(laidout::Doc::nest(u32::from(indent), doc.0))
+    }
+
+    pub fn align(doc: Self) -> Self {
+        Self(laidout::Doc::align(doc.0))
+    }
+
+    pub fn concat(docs: impl IntoIterator<Item = Self>) -> Self {
+        Self(laidout::Doc::concat(docs.into_iter().map(|doc| doc.0)))
+    }
+
+    pub fn join(separator: Self, docs: impl IntoIterator<Item = Self>) -> Self {
+        Self(laidout::Doc::join(
+            separator.0,
+            docs.into_iter().map(|doc| doc.0),
+        ))
+    }
+
+    pub fn choice(preferred: Self, alternative: Self) -> Self {
+        Self(laidout::Doc::choice(preferred.0, alternative.0))
+    }
+
+    pub fn penalize(amount: u32, doc: Self) -> Self {
+        Self(laidout::Doc::penalize(amount, doc.0))
+    }
+
+    pub fn prepare(&self) -> Result<PreparedDoc, HumanPrepareError> {
+        // The outer default annotation makes unannotated and explicitly
+        // default-token text resolve to the same prepared annotation identity.
+        let root = laidout::Doc::annotate(tokens::TEXT, self.0.clone());
+        root.prepare()
+            .map(PreparedDoc)
+            .map_err(HumanPrepareError::from)
+    }
+
+    fn from_human_text(value: HumanText) -> Self {
+        let value = value.as_str();
+        if value.is_empty() {
+            return Self(
+                laidout::Doc::try_text("")
+                    .expect("sanitized empty human text is valid single-line text"),
+            );
+        }
+
+        let mut chunks = Vec::new();
+        let mut chunk_start = 0usize;
+        let mut columns = 0u32;
+        for (byte_offset, character) in value.char_indices() {
+            let width = u32::try_from(UnicodeWidthChar::width(character).unwrap_or(0))
+                .expect("one scalar display width fits u32");
+            if columns.checked_add(width).is_none() {
+                chunks.push(
+                    laidout::Doc::try_text(&value[chunk_start..byte_offset])
+                        .expect("sanitized human text chunk is valid"),
+                );
+                chunk_start = byte_offset;
+                columns = 0;
+            }
+            columns = columns
+                .checked_add(width)
+                .expect("fresh human text chunk fits u32 display columns");
+        }
+        chunks.push(
+            laidout::Doc::try_text(&value[chunk_start..])
+                .expect("sanitized human text chunk is valid"),
+        );
+        Self(laidout::Doc::concat(chunks))
+    }
+}
+
+impl PreparedDoc {
+    pub(crate) fn inner(&self) -> &laidout::PreparedDoc<TokenId> {
+        &self.0
     }
 }
 
@@ -69,7 +158,97 @@ pub enum TextLayout {
     Preformatted { tab_width: NonZeroU8 },
 }
 
-fn normalize_line_endings(value: &str) -> String {
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum HumanPreparedResource {
+    Nodes,
+    Edges,
+    Texts,
+    Annotations,
+    TextBytes,
+    DisplayColumns,
+    OutputBytes,
+    LineCount,
+    Indentation,
+    AnnotationDepth,
+    SpanOccurrences,
+    PlanNodes,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum HumanCostComponent {
+    Overflow,
+    Burden,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum HumanPrepareError {
+    #[error("prepared {resource:?} representation requires {required:?}, maximum {maximum}")]
+    RepresentationExceeded {
+        resource: HumanPreparedResource,
+        required: Option<u128>,
+        maximum: u128,
+    },
+    #[error("prepared {component:?} cost requires {required:?}, maximum {maximum}")]
+    CostDomainExceeded {
+        component: HumanCostComponent,
+        required: Option<u128>,
+        maximum: u128,
+    },
+}
+
+impl From<laidout::PrepareError> for HumanPrepareError {
+    fn from(error: laidout::PrepareError) -> Self {
+        match error {
+            laidout::PrepareError::RepresentationExceeded {
+                resource,
+                required,
+                maximum,
+            } => Self::RepresentationExceeded {
+                resource: map_prepared_resource(resource),
+                required,
+                maximum,
+            },
+            laidout::PrepareError::CostDomainExceeded {
+                component,
+                required,
+                maximum,
+            } => Self::CostDomainExceeded {
+                component: map_cost_component(component),
+                required,
+                maximum,
+            },
+        }
+    }
+}
+
+fn map_prepared_resource(resource: laidout::PreparedResource) -> HumanPreparedResource {
+    match resource {
+        laidout::PreparedResource::Nodes => HumanPreparedResource::Nodes,
+        laidout::PreparedResource::Edges => HumanPreparedResource::Edges,
+        laidout::PreparedResource::Texts => HumanPreparedResource::Texts,
+        laidout::PreparedResource::Annotations => HumanPreparedResource::Annotations,
+        laidout::PreparedResource::TextBytes => HumanPreparedResource::TextBytes,
+        laidout::PreparedResource::DisplayColumns => HumanPreparedResource::DisplayColumns,
+        laidout::PreparedResource::OutputBytes => HumanPreparedResource::OutputBytes,
+        laidout::PreparedResource::LineCount => HumanPreparedResource::LineCount,
+        laidout::PreparedResource::Indentation => HumanPreparedResource::Indentation,
+        laidout::PreparedResource::AnnotationDepth => HumanPreparedResource::AnnotationDepth,
+        laidout::PreparedResource::SpanOccurrences => HumanPreparedResource::SpanOccurrences,
+        laidout::PreparedResource::PlanNodes => HumanPreparedResource::PlanNodes,
+    }
+}
+
+fn map_cost_component(component: laidout::CostComponent) -> HumanCostComponent {
+    match component {
+        laidout::CostComponent::Overflow => HumanCostComponent::Overflow,
+        laidout::CostComponent::Burden => HumanCostComponent::Burden,
+    }
+}
+
+fn normalize_line_endings(value: &str) -> Cow<'_, str> {
+    if !value.contains('\r') {
+        return Cow::Borrowed(value);
+    }
     let mut normalized = String::with_capacity(value.len());
     let mut characters = value.chars().peekable();
     while let Some(character) = characters.next() {
@@ -82,7 +261,7 @@ fn normalize_line_endings(value: &str) -> String {
             normalized.push(character);
         }
     }
-    normalized
+    Cow::Owned(normalized)
 }
 
 fn prose_doc(normalized: &str) -> Doc {
@@ -91,705 +270,65 @@ fn prose_doc(normalized: &str) -> Doc {
     for line in normalized.split('\n') {
         if line.trim().is_empty() {
             if !words.is_empty() {
-                paragraphs.push(Doc::Fill(std::mem::take(&mut words)));
+                paragraphs.push(Doc::fill(std::mem::take(&mut words)));
             }
         } else {
             words.extend(line.split_whitespace().map(Doc::text));
         }
     }
     if !words.is_empty() {
-        paragraphs.push(Doc::Fill(words));
+        paragraphs.push(Doc::fill(words));
     }
-    Doc::join(Doc::concat([Doc::HardLine, Doc::HardLine]), paragraphs)
+    Doc::join(
+        Doc::concat([Doc::hard_line(), Doc::hard_line()]),
+        paragraphs,
+    )
 }
 
 fn preformatted_doc(normalized: &str, tab_width: NonZeroU8) -> Doc {
     if normalized.is_empty() {
-        return Doc::Concat(Vec::new());
+        return Doc::empty();
     }
     let mut docs = Vec::new();
     for (index, line) in normalized.split('\n').enumerate() {
         if index > 0 {
-            docs.push(Doc::HardLine);
+            docs.push(Doc::hard_line());
         }
         docs.push(Doc::text(expand_tabs(line, tab_width)));
     }
-    Doc::Concat(docs)
+    Doc::concat(docs)
 }
 
 fn expand_tabs(line: &str, tab_width: NonZeroU8) -> String {
     let tab_width = usize::from(tab_width.get());
     let mut expanded = String::with_capacity(line.len());
+    let mut column = 0usize;
     for character in line.chars() {
         if character == '\t' {
-            let column = display_width(&expanded);
             let spaces = tab_width - (column % tab_width);
-            expanded.push_str(&" ".repeat(spaces));
+            expanded.extend(std::iter::repeat_n(' ', spaces));
+            column += spaces;
         } else {
             expanded.push(character);
+            column += UnicodeWidthChar::width(character).unwrap_or(0);
         }
     }
     expanded
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Mode {
-    Flat,
-    Broken,
-}
-
-#[derive(Clone, Copy)]
-struct Frame<'a> {
-    doc: &'a Doc,
-    indent: u16,
-    mode: Mode,
-    token: Option<&'a TokenId>,
-    candidate: bool,
-}
-
-#[derive(Clone, Copy)]
-enum Work<'a> {
-    Node(Frame<'a>),
-    FillBoundary {
-        next: &'a Doc,
-        indent: u16,
-        token: Option<&'a TokenId>,
-    },
-}
-
-/// The one interpreter for document nodes.
-///
-/// Both rendering and fitting consume this projection. In particular, `Line`
-/// and `SoftLine` are classified here from the frame mode, so fitting cannot
-/// silently acquire a second interpretation of the document algebra.
-#[derive(Clone, Copy)]
-enum Projection<'a> {
-    Text(&'a HumanText),
-    Space,
-    Empty,
-    Break,
-    HardBreak,
-    Concat(&'a [Doc]),
-    Group(&'a Doc),
-    Fill(&'a [Doc]),
-    Nest(u16, &'a Doc),
-    Token(&'a TokenId, &'a Doc),
-}
-
-fn project(frame: Frame<'_>) -> Projection<'_> {
-    match frame.doc {
-        Doc::Text(text) => Projection::Text(text),
-        Doc::Line if frame.mode == Mode::Flat => Projection::Space,
-        Doc::Line => Projection::Break,
-        Doc::SoftLine if frame.mode == Mode::Flat => Projection::Empty,
-        Doc::SoftLine => Projection::Break,
-        Doc::HardLine => Projection::HardBreak,
-        Doc::Concat(children) => Projection::Concat(children),
-        Doc::Group(child) => Projection::Group(child),
-        Doc::Fill(children) => Projection::Fill(children),
-        Doc::Nest(indent, child) => Projection::Nest(*indent, child),
-        Doc::Token(token, child) => Projection::Token(token, child),
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) enum LayoutEvent<'a> {
-    Text {
-        text: &'a str,
-        token: Option<&'a TokenId>,
-    },
-    Newline {
-        indent: u16,
-    },
-}
-
-pub(crate) fn layout(doc: &Doc, width: NonZeroU16) -> Vec<LayoutEvent<'_>> {
-    let width = width.get();
-    let mut events = Vec::new();
-    let root = Frame {
-        doc,
-        indent: 0,
-        mode: Mode::Broken,
-        token: None,
-        candidate: false,
-    };
-    let mut stack = Vec::new();
-    prime_stack_capacity(root, &mut stack);
-    stack.push(Work::Node(root));
-    let mut column = 0u16;
-
-    while let Some(work) = stack.pop() {
-        let frame = match work {
-            Work::Node(frame) => frame,
-            Work::FillBoundary {
-                next,
-                indent,
-                token,
-            } => {
-                if fits(
-                    next,
-                    &mut stack,
-                    0,
-                    column.saturating_add(1),
-                    width,
-                    indent,
-                    token,
-                ) {
-                    column = column.saturating_add(1);
-                    events.push(LayoutEvent::Text { text: " ", token });
-                } else {
-                    push_newline(&mut events, &mut column, indent, width);
-                }
-                continue;
-            }
-        };
-        match project(frame) {
-            Projection::Text(text) => {
-                if !text.as_str().is_empty() {
-                    column = column.saturating_add(display_width_u16(text.as_str()));
-                    events.push(LayoutEvent::Text {
-                        text: text.as_str(),
-                        token: frame.token,
-                    });
-                }
-            }
-            Projection::Space => {
-                column = column.saturating_add(1);
-                events.push(LayoutEvent::Text {
-                    text: " ",
-                    token: frame.token,
-                });
-            }
-            Projection::Empty => {}
-            Projection::Break | Projection::HardBreak => {
-                push_newline(&mut events, &mut column, frame.indent, width);
-            }
-            Projection::Concat(children) => push_children(&mut stack, children, &frame),
-            Projection::Group(child) => {
-                let continuation_len = stack.len();
-                let mode = if fits(
-                    child,
-                    &mut stack,
-                    continuation_len,
-                    column,
-                    width,
-                    frame.indent,
-                    frame.token,
-                ) {
-                    Mode::Flat
-                } else {
-                    Mode::Broken
-                };
-                stack.push(Work::Node(Frame {
-                    doc: child,
-                    mode,
-                    ..frame
-                }));
-            }
-            Projection::Fill(children) => push_fill(&mut stack, children, &frame),
-            Projection::Nest(additional, child) => stack.push(Work::Node(Frame {
-                doc: child,
-                indent: frame
-                    .indent
-                    .saturating_add(additional)
-                    .min(width.saturating_sub(1)),
-                ..frame
-            })),
-            Projection::Token(token, child) => stack.push(Work::Node(Frame {
-                doc: child,
-                token: Some(token),
-                ..frame
-            })),
-        }
-    }
-    events
-}
-
-/// Populate the explicit work stack once so every fitting walk can reuse its
-/// allocation. The doubled total is a conservative bound for retaining the
-/// borrowed continuation below an independently expanded candidate walk.
-fn prime_stack_capacity<'a>(root: Frame<'a>, stack: &mut Vec<Work<'a>>) {
-    stack.push(Work::Node(root));
-    let mut total_work = 0usize;
-    while let Some(work) = stack.pop() {
-        total_work = total_work.saturating_add(1);
-        let Work::Node(frame) = work else {
-            continue;
-        };
-        match project(frame) {
-            Projection::Concat(children) => push_children(stack, children, &frame),
-            Projection::Fill(children) => push_fill(stack, children, &frame),
-            Projection::Group(child) | Projection::Nest(_, child) | Projection::Token(_, child) => {
-                stack.push(Work::Node(Frame {
-                    doc: child,
-                    ..frame
-                }));
-            }
-            Projection::Text(_)
-            | Projection::Space
-            | Projection::Empty
-            | Projection::Break
-            | Projection::HardBreak => {}
-        }
-    }
-    stack.reserve(total_work.saturating_mul(2));
-}
-
-fn push_children<'a>(stack: &mut Vec<Work<'a>>, children: &'a [Doc], parent: &Frame<'a>) {
-    for child in children.iter().rev() {
-        stack.push(Work::Node(Frame {
-            doc: child,
-            ..*parent
-        }));
-    }
-}
-
-fn push_fill<'a>(stack: &mut Vec<Work<'a>>, children: &'a [Doc], parent: &Frame<'a>) {
-    for index in (0..children.len()).rev() {
-        stack.push(Work::Node(Frame {
-            doc: &children[index],
-            ..*parent
-        }));
-        if index > 0 {
-            stack.push(Work::FillBoundary {
-                next: &children[index],
-                indent: parent.indent,
-                token: parent.token,
-            });
-        }
-    }
-}
-
-fn push_newline<'a>(events: &mut Vec<LayoutEvent<'a>>, column: &mut u16, indent: u16, width: u16) {
-    let indent = indent.min(width.saturating_sub(1));
-    events.push(LayoutEvent::Newline { indent });
-    *column = indent;
-}
-
-fn fits<'a>(
-    candidate: &'a Doc,
-    stack: &mut Vec<Work<'a>>,
-    continuation_len: usize,
-    column: u16,
-    width: u16,
-    indent: u16,
-    token: Option<&'a TokenId>,
-) -> bool {
-    if column > width {
-        return false;
-    }
-    let mut remaining_columns = width - column;
-    let mut scan_units = remaining_columns.saturating_add(1);
-    let base_len = stack.len();
-    let mut continuation_index = continuation_len.min(base_len);
-    stack.push(Work::Node(Frame {
-        doc: candidate,
-        indent,
-        mode: Mode::Flat,
-        token,
-        candidate: true,
-    }));
-
-    loop {
-        let work = if stack.len() > base_len {
-            match stack.pop() {
-                Some(work) => work,
-                None => return finish_fit(stack, base_len, true),
-            }
-        } else if continuation_index > 0 {
-            continuation_index -= 1;
-            stack[continuation_index]
-        } else {
-            return finish_fit(stack, base_len, true);
-        };
-        let Work::Node(frame) = work else {
-            return finish_fit(stack, base_len, true);
-        };
-        match project(frame) {
-            Projection::Text(text) => {
-                if !charge_text(text.as_str(), &mut remaining_columns, &mut scan_units) {
-                    return finish_fit(stack, base_len, false);
-                }
-            }
-            Projection::Space => {
-                if !charge_width(1, &mut remaining_columns, &mut scan_units) {
-                    return finish_fit(stack, base_len, false);
-                }
-            }
-            Projection::Empty => {}
-            Projection::Break => return finish_fit(stack, base_len, true),
-            Projection::HardBreak => return finish_fit(stack, base_len, !frame.candidate),
-            Projection::Concat(children) => push_children(stack, children, &frame),
-            Projection::Group(child) => stack.push(Work::Node(Frame {
-                doc: child,
-                mode: Mode::Flat,
-                ..frame
-            })),
-            Projection::Fill(children) => push_fill(stack, children, &frame),
-            Projection::Nest(_, child) => stack.push(Work::Node(Frame {
-                doc: child,
-                ..frame
-            })),
-            Projection::Token(child_token, child) => stack.push(Work::Node(Frame {
-                doc: child,
-                token: Some(child_token),
-                ..frame
-            })),
-        }
-    }
-}
-
-fn finish_fit<'a>(stack: &mut Vec<Work<'a>>, base_len: usize, result: bool) -> bool {
-    stack.truncate(base_len);
-    result
-}
-
-fn charge_text(text: &str, remaining_columns: &mut u16, scan_units: &mut u16) -> bool {
-    for grapheme in UnicodeSegmentation::graphemes(text, true) {
-        let width = display_width_u16(grapheme);
-        let cost = width.max(1);
-        if cost > *scan_units || width > *remaining_columns {
-            return false;
-        }
-        *scan_units -= cost;
-        *remaining_columns -= width;
-    }
-    true
-}
-
-fn charge_width(width: u16, remaining_columns: &mut u16, scan_units: &mut u16) -> bool {
-    if width > *remaining_columns || width > *scan_units {
-        return false;
-    }
-    *remaining_columns -= width;
-    *scan_units -= width;
-    true
 }
 
 pub(crate) fn display_width(value: &str) -> usize {
     UnicodeWidthStr::width(value)
 }
 
-fn display_width_u16(value: &str) -> u16 {
-    u16::try_from(display_width(value)).unwrap_or(u16::MAX)
-}
-
-pub(crate) fn default_token() -> TokenId {
-    tokens::TEXT
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use proptest::prelude::*;
-
-    fn generated_doc() -> impl Strategy<Value = Doc> {
-        let text = prop_oneof![
-            "[a-z]{1,12}".prop_map(Doc::text),
-            Just(Doc::text("界")),
-            Just(Doc::text("👩‍💻")),
-            Just(Doc::text("\u{200b}")),
-        ];
-        let leaf = prop_oneof![
-            text,
-            Just(Doc::Line),
-            Just(Doc::SoftLine),
-            Just(Doc::HardLine),
-        ];
-
-        leaf.prop_recursive(4, 64, 8, |inner| {
-            prop_oneof![
-                prop::collection::vec(inner.clone(), 0..5).prop_map(Doc::concat),
-                prop::collection::vec(inner.clone(), 0..5).prop_map(Doc::fill),
-                inner.clone().prop_map(Doc::group),
-                (0u16..16, inner.clone()).prop_map(|(indent, doc)| Doc::nest(indent, doc)),
-                (0u8..4, inner).prop_map(|(token, doc)| {
-                    let token = match token {
-                        0 => tokens::TEXT,
-                        1 => tokens::ENTITY,
-                        2 => tokens::STATUS_ERROR,
-                        _ => tokens::DATA_COUNT,
-                    };
-                    Doc::token(token, doc)
-                }),
-            ]
+pub(crate) fn render_options(
+    width: NonZeroU32,
+    options: crate::HumanLayoutOptions,
+) -> laidout::RenderOptions {
+    laidout::RenderOptions::new(width)
+        .with_strategy(match options.strategy() {
+            crate::LayoutStrategy::Fast => laidout::LayoutStrategy::Fast,
+            crate::LayoutStrategy::Exact => laidout::LayoutStrategy::Exact,
         })
-    }
-
-    proptest! {
-        #[test]
-        fn repeated_layout_is_identical(
-            doc in generated_doc(),
-            width in 1u16..80,
-        ) {
-            let width = NonZeroU16::new(width).expect("generated width is nonzero");
-            prop_assert_eq!(layout(&doc, width), layout(&doc, width));
-        }
-
-        #[test]
-        fn semantic_payload_is_invariant_across_widths(
-            doc in generated_doc(),
-            narrow in 1u16..20,
-            wide in 20u16..100,
-        ) {
-            let expected = semantic_payload(&doc);
-            let narrow_events = layout(&doc, NonZeroU16::new(narrow).expect("nonzero"));
-            let wide_events = layout(&doc, NonZeroU16::new(wide).expect("nonzero"));
-            prop_assert_eq!(event_payload(&narrow_events), expected.as_str());
-            prop_assert_eq!(event_payload(&wide_events), expected.as_str());
-        }
-
-        #[test]
-        fn lines_only_exceed_width_for_overwide_unbreakable_segments(
-            doc in generated_doc(),
-            width in 1u16..13,
-        ) {
-            let segments = maximal_unbreakable_segments(&doc);
-            let events = layout(&doc, NonZeroU16::new(width).expect("nonzero"));
-            for line in rendered_lines(&events) {
-                if display_width(&line) > usize::from(width) {
-                    let content = line.trim_start_matches(' ');
-                    let indent = line.len() - content.len();
-                    let available = usize::from(width).saturating_sub(indent);
-                    prop_assert!(
-                        segments.iter().any(|segment| {
-                            !segment.is_empty()
-                                && content.contains(segment)
-                                && display_width(segment) > available
-                        }),
-                        "{line:?} exceeds {width} without one maximal overwide segment"
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn group_fitting_is_continuation_aware_and_hard_lines_never_flatten() {
-        let group = Doc::group(Doc::concat([
-            Doc::text("alpha"),
-            Doc::Line,
-            Doc::text("beta"),
-        ]));
-        assert_eq!(plain(&layout(&group, width(10))), "alpha beta");
-        let with_trailer = Doc::concat([group.clone(), Doc::text("!")]);
-        assert_eq!(plain(&layout(&with_trailer, width(10))), "alpha\nbeta!");
-
-        let hard = Doc::group(Doc::concat([
-            Doc::text("alpha"),
-            Doc::HardLine,
-            Doc::text("beta"),
-        ]));
-        assert_eq!(plain(&layout(&hard, width(80))), "alpha\nbeta");
-    }
-
-    #[test]
-    fn root_and_nested_group_modes_are_independent() {
-        let root = Doc::concat([
-            Doc::text("a"),
-            Doc::Line,
-            Doc::text("b"),
-            Doc::SoftLine,
-            Doc::text("c"),
-        ]);
-        assert_eq!(plain(&layout(&root, width(80))), "a\nb\nc");
-
-        let flat = Doc::group(root.clone());
-        assert_eq!(plain(&layout(&flat, width(80))), "a bc");
-        assert_eq!(plain(&layout(&flat, width(2))), "a\nb\nc");
-
-        let nested = Doc::group(Doc::concat([
-            Doc::text("outer"),
-            Doc::nest(
-                2,
-                Doc::concat([
-                    Doc::Line,
-                    Doc::group(Doc::concat([Doc::text("in"), Doc::Line, Doc::text("ok")])),
-                ]),
-            ),
-        ]));
-        assert_eq!(plain(&layout(&nested, width(8))), "outer\n  in ok");
-    }
-
-    #[test]
-    fn fill_overwide_children_and_saturating_nest_are_exact() {
-        let fill = Doc::fill([Doc::text("aa"), Doc::text("b"), Doc::text("cc")]);
-        assert_eq!(plain(&layout(&fill, width(6))), "aa b\ncc");
-        assert_eq!(plain(&layout(&fill, width(7))), "aa b cc");
-
-        let overwide = Doc::fill([Doc::text("a"), Doc::text("longword"), Doc::text("b")]);
-        assert_eq!(plain(&layout(&overwide, width(4))), "a\nlongword\nb");
-
-        let nested = Doc::nest(10, Doc::concat([Doc::Line, Doc::text("x")]));
-        assert_eq!(plain(&layout(&nested, width(4))), "\n   x");
-        assert_eq!(plain(&layout(&nested, width(1))), "\nx");
-    }
-
-    #[test]
-    fn display_width_zero_width_budget_and_adjacent_unbreakable_nodes_are_pinned() {
-        for value in ["aa", "界", "👩‍💻"] {
-            let grouped = Doc::group(Doc::concat([Doc::text(value), Doc::Line, Doc::text("x")]));
-            assert_eq!(plain(&layout(&grouped, width(3))), format!("{value}\nx"));
-            assert_eq!(plain(&layout(&grouped, width(4))), format!("{value} x"));
-        }
-
-        let zero_width = "\u{200b}".repeat(16);
-        let bounded = Doc::group(Doc::concat([
-            Doc::text(&zero_width),
-            Doc::Line,
-            Doc::text("x"),
-        ]));
-        let first = plain(&layout(&bounded, width(4)));
-        assert_eq!(first, format!("{zero_width}\nx"));
-        assert_eq!(first, plain(&layout(&bounded, width(4))));
-
-        let adjacent = Doc::concat([
-            Doc::text("abc"),
-            Doc::token(tokens::ENTITY, Doc::text("def")),
-        ]);
-        assert_eq!(plain(&layout(&adjacent, width(2))), "abcdef");
-    }
-
-    #[test]
-    fn token_nesting_and_structural_text_ingestion_are_exact() {
-        let nested = Doc::token(
-            tokens::STATUS,
-            Doc::concat([
-                Doc::text("outer"),
-                Doc::token(tokens::STATUS_ERROR, Doc::text("inner")),
-            ]),
-        );
-        let events = layout(&nested, width(80));
-        assert!(matches!(
-            events.as_slice(),
-            [
-                LayoutEvent::Text {
-                    token: Some(outer),
-                    ..
-                },
-                LayoutEvent::Text {
-                    token: Some(inner),
-                    ..
-                }
-            ] if **outer == tokens::STATUS && **inner == tokens::STATUS_ERROR
-        ));
-
-        let prose = Doc::from_text(" \n alpha\t beta \n\n\n gamma \n ", TextLayout::Prose);
-        assert_eq!(plain(&layout(&prose, width(80))), "alpha beta\n\ngamma");
-        assert!(layout(&Doc::from_text(" \r\n\t ", TextLayout::Prose), width(80)).is_empty());
-
-        let preformatted = Doc::from_text(
-            "a\rb\r\nc\t d\n\n",
-            TextLayout::Preformatted {
-                tab_width: NonZeroU8::new(4).expect("nonzero"),
-            },
-        );
-        assert_eq!(plain(&layout(&preformatted, width(2))), "a\nb\nc    d\n\n");
-        assert!(layout(&Doc::from_text("", TextLayout::Prose), width(80)).is_empty());
-        assert_eq!(
-            plain(&layout(
-                &Doc::concat([Doc::text("x"), Doc::HardLine, Doc::HardLine]),
-                width(80)
-            )),
-            "x\n\n"
-        );
-    }
-
-    fn width(value: u16) -> NonZeroU16 {
-        NonZeroU16::new(value).expect("nonzero test width")
-    }
-
-    fn plain(events: &[LayoutEvent<'_>]) -> String {
-        let mut output = String::new();
-        for event in events {
-            match event {
-                LayoutEvent::Text { text, .. } => output.push_str(text),
-                LayoutEvent::Newline { indent } => {
-                    output.push('\n');
-                    output.push_str(&" ".repeat(usize::from(*indent)));
-                }
-            }
-        }
-        output
-    }
-
-    fn semantic_payload(doc: &Doc) -> String {
-        let mut payload = String::new();
-        let mut stack = vec![doc];
-        while let Some(doc) = stack.pop() {
-            match doc {
-                Doc::Text(text) => payload.push_str(text.as_str()),
-                Doc::Concat(children) | Doc::Fill(children) => {
-                    stack.extend(children.iter().rev());
-                }
-                Doc::Group(child) | Doc::Nest(_, child) | Doc::Token(_, child) => {
-                    stack.push(child);
-                }
-                Doc::Line | Doc::SoftLine | Doc::HardLine => {}
-            }
-        }
-        payload
-    }
-
-    fn event_payload(events: &[LayoutEvent<'_>]) -> String {
-        events
-            .iter()
-            .filter_map(|event| match event {
-                LayoutEvent::Text { text, .. } if *text != " " => Some(*text),
-                _ => None,
-            })
-            .collect()
-    }
-
-    fn maximal_unbreakable_segments(doc: &Doc) -> Vec<String> {
-        fn flush(current: &mut String, segments: &mut Vec<String>) {
-            if !current.is_empty() {
-                segments.push(std::mem::take(current));
-            }
-        }
-
-        fn visit(doc: &Doc, current: &mut String, segments: &mut Vec<String>) {
-            match doc {
-                Doc::Text(text) => current.push_str(text.as_str()),
-                Doc::Concat(children) => {
-                    for child in children {
-                        visit(child, current, segments);
-                    }
-                }
-                Doc::Fill(children) => {
-                    for (index, child) in children.iter().enumerate() {
-                        if index > 0 {
-                            flush(current, segments);
-                        }
-                        visit(child, current, segments);
-                    }
-                }
-                Doc::Group(child) | Doc::Nest(_, child) | Doc::Token(_, child) => {
-                    visit(child, current, segments);
-                }
-                Doc::Line | Doc::SoftLine | Doc::HardLine => flush(current, segments),
-            }
-        }
-
-        let mut segments = Vec::new();
-        let mut current = String::new();
-        visit(doc, &mut current, &mut segments);
-        flush(&mut current, &mut segments);
-        segments
-    }
-
-    fn rendered_lines(events: &[LayoutEvent<'_>]) -> Vec<String> {
-        let mut lines = vec![String::new()];
-        for event in events {
-            match event {
-                LayoutEvent::Text { text, .. } => {
-                    if let Some(line) = lines.last_mut() {
-                        line.push_str(text);
-                    }
-                }
-                LayoutEvent::Newline { indent } => lines.push(" ".repeat(usize::from(*indent))),
-            }
-        }
-        lines
-    }
+        .with_newline_cost(options.newline_cost())
+        .with_indent_policy(laidout::IndentPolicy::ClampToWidthMinusOne)
 }

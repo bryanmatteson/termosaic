@@ -1,0 +1,9 @@
+schema_version = 1
+oracle_package = "console"
+oracle_version = "0.16.4"
+dependency_contract = "console = =0.16.4"
+color_depths = ["ansi16", "ansi256", "truecolor"]
+ansi_foregrounds = 16
+attribute_combinations = 8
+rgb_vectors = 9
+notes = "Every matrix element is compared byte-for-byte with console 0.16.4 by prepared_rendering tests."

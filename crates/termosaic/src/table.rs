@@ -3,7 +3,7 @@ use std::num::NonZeroU16;
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::layout::display_width;
-use crate::{HumanText, TokenId, tokens};
+use crate::{Doc, HumanText, TokenId, tokens};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Cell {
@@ -81,9 +81,19 @@ impl<const N: usize> FixedTable<N> {
         self.rows.push(cells);
         self
     }
+
+    pub fn to_doc(&self) -> Doc {
+        records_doc(
+            fixed_records(self)
+                .into_iter()
+                .map(|record| (record.header, record.cells)),
+            " ".repeat(usize::from(self.options.gutter_width)),
+        )
+    }
 }
 
 pub(crate) struct FixedRecord {
+    pub(crate) header: bool,
     pub(crate) cells: Vec<(String, TokenId)>,
 }
 
@@ -117,7 +127,41 @@ fn fixed_record<const N: usize>(
         };
         rendered.push((value, token));
     }
-    FixedRecord { cells: rendered }
+    FixedRecord {
+        header,
+        cells: rendered,
+    }
+}
+
+fn records_doc(
+    records: impl IntoIterator<Item = (bool, Vec<(String, TokenId)>)>,
+    separator: String,
+) -> Doc {
+    let separator = Doc::token_text(tokens::TABLE_SEPARATOR, separator);
+    let rows = records
+        .into_iter()
+        .map(|(header, cells)| {
+            let cells = cells.into_iter().map(|(text, token)| {
+                let roles = if header {
+                    vec![tokens::TABLE_HEADER_CELL, tokens::TABLE_HEADER]
+                } else {
+                    vec![tokens::TABLE_CELL, token]
+                };
+                Doc::tokens(roles, Doc::text(text))
+            });
+            let role = if header {
+                tokens::TABLE_HEADER_ROW
+            } else {
+                tokens::TABLE_ROW
+            };
+            Doc::token(role, Doc::join(separator.clone(), cells))
+        })
+        .collect::<Vec<_>>();
+    if rows.is_empty() {
+        Doc::empty()
+    } else {
+        Doc::token(tokens::TABLE, Doc::join(Doc::hard_line(), rows))
+    }
 }
 
 fn format_cell(value: &str, column: FixedColumn, final_cell: bool) -> String {
@@ -305,10 +349,20 @@ impl AdaptiveTable {
         }
         Ok(())
     }
+
+    pub fn to_doc(&self, width: NonZeroU16, is_terminal: bool) -> Doc {
+        records_doc(
+            adaptive_lines(self, width, is_terminal)
+                .into_iter()
+                .map(|line| (line.header, line.cells)),
+            " ".to_owned(),
+        )
+    }
 }
 
 #[cfg(feature = "adaptive-tables")]
 pub(crate) struct AdaptiveLine {
+    pub(crate) header: bool,
     pub(crate) cells: Vec<(String, TokenId)>,
 }
 
@@ -376,17 +430,17 @@ pub(crate) fn adaptive_lines(
     let mut record_tokens =
         Vec::with_capacity(table.rows.len() + usize::from(table.header.is_some()));
     if let Some(header) = &table.header {
-        record_tokens.push(vec![tokens::TABLE_HEADER; header.len()]);
+        record_tokens.push((true, vec![tokens::TABLE_HEADER; header.len()]));
     }
     record_tokens.extend(
         table
             .rows
             .iter()
-            .map(|row| row.iter().map(|cell| cell.token.clone()).collect()),
+            .map(|row| (false, row.iter().map(|cell| cell.token.clone()).collect())),
     );
 
     let mut lines = Vec::new();
-    for (record, tokens) in laid_out_records.into_iter().zip(record_tokens) {
+    for (record, (header, tokens)) in laid_out_records.into_iter().zip(record_tokens) {
         for cells in record {
             let final_index = cells.len().saturating_sub(1);
             let mut semantic_cells = Vec::with_capacity(cells.len());
@@ -408,6 +462,7 @@ pub(crate) fn adaptive_lines(
                 text.truncate(text.trim_end_matches(' ').len());
             }
             lines.push(AdaptiveLine {
+                header,
                 cells: semantic_cells,
             });
         }

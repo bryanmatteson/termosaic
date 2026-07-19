@@ -32,7 +32,22 @@ fn public_error_surface_has_direct_invalid_fixtures() {
         "ConsoleError::InvalidTerminalCapabilities",
         "ConsoleError::OutputClassMismatch",
         "ConsoleError::ProgressAlreadyActive",
+        "ConsoleError::HumanLayout",
         "ConsoleError::Write",
+        "HumanPrepareError::RepresentationExceeded",
+        "HumanPrepareError::CostDomainExceeded",
+        "HumanReserveError::CapacityOverflow",
+        "HumanReserveError::Allocation",
+        "HumanLayoutError::Prepare",
+        "HumanLayoutError::WorkspaceCapacityOverflow",
+        "HumanLayoutError::WorkspaceExhausted",
+        "HumanLayoutError::WorkspaceGrowthFailed",
+        "HumanLayoutError::StatisticsOverflow",
+        "HumanLayoutError::CostDomainViolation",
+        "HumanLayoutError::CostWitnessMismatch",
+        "HumanLayoutError::AnsiSizeOverflow",
+        "HumanRenderError::Layout",
+        "HumanRenderError::Destination",
         "MachineOutputError::UnsafeText",
         "MachineOutputError::Write",
         "TableError::NoColumns",
@@ -677,7 +692,7 @@ fn document_layout_root_groups_fill_and_structural_ingestion_are_stable() {
     let (console, stdout, _) = captured_console(12, ColorChoice::Never);
     let grouped = Doc::group(Doc::concat([
         Doc::text("alpha"),
-        Doc::Line,
+        Doc::line(),
         Doc::text("beta"),
     ]));
     console
@@ -698,9 +713,9 @@ fn document_layout_root_groups_fill_and_structural_ingestion_are_stable() {
     let (console, stdout, _) = captured_console(7, ColorChoice::Never);
     let root = Doc::concat([
         Doc::text("a"),
-        Doc::Line,
+        Doc::line(),
         Doc::text("b"),
-        Doc::SoftLine,
+        Doc::soft_line(),
         Doc::text("c"),
     ]);
     console
@@ -757,7 +772,11 @@ fn document_writer_empty_trailing_default_width_and_styling_contracts_are_exact(
         .doc(&Doc::concat(Vec::<Doc>::new()))
         .expect("empty doc");
     writer
-        .doc(&Doc::concat([Doc::text("x"), Doc::HardLine, Doc::HardLine]))
+        .doc(&Doc::concat([
+            Doc::text("x"),
+            Doc::hard_line(),
+            Doc::hard_line(),
+        ]))
         .expect("trailing hard lines");
     assert_eq!(stdout.text(), "\nx\n\n");
 
@@ -776,7 +795,7 @@ fn document_writer_empty_trailing_default_width_and_styling_contracts_are_exact(
     .expect("console");
     let default_width_doc = Doc::group(Doc::concat([
         Doc::text("a".repeat(75)),
-        Doc::Line,
+        Doc::line(),
         Doc::text("b".repeat(10)),
     ]));
     console
@@ -791,7 +810,7 @@ fn document_writer_empty_trailing_default_width_and_styling_contracts_are_exact(
 
     let nested_tokens = Doc::group(Doc::concat([
         Doc::token(tokens::STATUS, Doc::text("status")),
-        Doc::Line,
+        Doc::line(),
         Doc::token(
             tokens::STATUS_ERROR,
             Doc::token(tokens::ENTITY_IDENTIFIER, Doc::text("failure")),
@@ -1016,9 +1035,12 @@ fn json_modes_are_byte_stable_and_serialization_errors_are_owned() {
             writer
                 .write_json_line(&serde_json::json!({"line":3}))
                 .expect("JSON line");
+            writer
+                .write_ndjson(&serde_json::json!({"named":"ndjson"}))
+                .expect("named NDJSON line");
             assert_eq!(
                 output.text(),
-                expected,
+                format!("{expected}{{\"named\":\"ndjson\"}}\n"),
                 "JSON bytes changed for color={color:?}, theme={theme_name}"
             );
         }
@@ -1267,7 +1289,7 @@ fn visible_progress_and_multiline_diagnostics_share_the_injected_stderr_sink() {
         .expect("writer")
         .doc(&Doc::concat([
             Doc::text("first diagnostic"),
-            Doc::HardLine,
+            Doc::hard_line(),
             Doc::text("second diagnostic"),
         ]))
         .expect("diagnostic");
