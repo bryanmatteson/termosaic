@@ -8,6 +8,11 @@ kind = "add"
 version = "0.2.0"
 
 [[direct_change]]
+package = "libc"
+kind = "add"
+version = "0.2.186"
+
+[[direct_change]]
 package = "console"
 kind = "pin"
 version = "0.16.4"
