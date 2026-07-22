@@ -105,6 +105,35 @@ fn tree_sitter_package_contract_is_publishable_and_exact() {
 }
 
 #[test]
+fn ratatui_package_contract_is_publishable_and_exact() {
+    let root = Path::new("../termosaic-ratatui");
+    let manifest = read_toml(&root.join("Cargo.toml"));
+    let package = manifest["package"].as_table().expect("package table");
+    assert_eq!(package["name"].as_str(), Some("termosaic-ratatui"));
+    assert_eq!(package["version"].as_str(), Some("0.1.0"));
+    assert_eq!(package["rust-version"].as_str(), Some("1.88"));
+    assert_eq!(package["license"].as_str(), Some("MIT"));
+    assert_eq!(package["readme"].as_str(), Some("README.md"));
+    assert_eq!(
+        package["repository"].as_str(),
+        Some("https://github.com/bryanmatteson/termosaic")
+    );
+    assert!(root.join("README.md").is_file());
+    assert!(root.join("LICENSE").is_file());
+
+    let dependencies = manifest["dependencies"]
+        .as_table()
+        .expect("dependencies table");
+    let termosaic = dependencies["termosaic"]
+        .as_table()
+        .expect("termosaic dependency");
+    assert_eq!(termosaic["version"].as_str(), Some("0.2.0"));
+    assert_eq!(termosaic["path"].as_str(), Some("../termosaic"));
+    assert_eq!(termosaic["default-features"].as_bool(), Some(false));
+    assert_eq!(dependencies["ratatui-core"].as_str(), Some("0.1.2"));
+}
+
+#[test]
 fn benchmark_transition_parser_is_document_aware() {
     let source =
         fs::read_to_string("benches/support/harness_v1.rs").expect("read benchmark harness");

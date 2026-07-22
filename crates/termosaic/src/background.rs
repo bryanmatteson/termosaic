@@ -55,6 +55,7 @@ fn from_colorfgbg(value: &str) -> Background {
 }
 
 /// Classify a background color by relative luminance (ITU-R BT.709).
+#[cfg(feature = "background-probe")]
 fn from_rgb(red: u8, green: u8, blue: u8) -> Background {
     let luminance = 0.2126 * f32::from(red) + 0.7152 * f32::from(green) + 0.0722 * f32::from(blue);
     if luminance > 127.5 {
@@ -304,7 +305,7 @@ mod probe_impl {
 
 #[cfg(test)]
 mod tests {
-    use super::{Background, from_colorfgbg, from_rgb};
+    use super::{Background, from_colorfgbg};
 
     #[test]
     fn colorfgbg_background_is_the_last_field() {
@@ -324,11 +325,12 @@ mod tests {
         assert_eq!(from_colorfgbg("15;255"), Background::Unknown);
     }
 
+    #[cfg(feature = "background-probe")]
     #[test]
     fn luminance_is_weighted_not_averaged() {
         // Pure green is bright and pure blue is not, though both have the
         // same mean channel value.
-        assert_eq!(from_rgb(0, 255, 0), Background::Light);
-        assert_eq!(from_rgb(0, 0, 255), Background::Dark);
+        assert_eq!(super::from_rgb(0, 255, 0), Background::Light);
+        assert_eq!(super::from_rgb(0, 0, 255), Background::Dark);
     }
 }

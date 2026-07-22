@@ -1,0 +1,16 @@
+[package]
+name = "turtletap-surface-proof"
+version = "0.0.0"
+authors = ["Bryan Matteson <7145232+bryanmatteson@users.noreply.github.com>"]
+edition = "2024"
+rust-version = "1.88"
+license = "MIT"
+description = "End-to-end proof that TurtleTap surfaces render Termosaic documents"
+publish = false
+
+[dev-dependencies]
+termosaic = { path = "../../crates/termosaic", default-features = false }
+termosaic-ratatui = { path = "../../crates/termosaic-ratatui" }
+turtletap = { path = "../../../turtletap" }
+
+[workspace]

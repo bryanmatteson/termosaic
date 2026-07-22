@@ -11,6 +11,8 @@ All notable changes to Termosaic are documented here.
 - Fast and Exact layout strategies backed by the standalone Laidout kernel.
 - Native semantic components for diagnostics, lists, pairs, tables, structured
   text, syntax tokens, and customizable default themes.
+- Theme-resolved `StyledLine` and `StyledRun` output for cell-grid and widget
+  consumers, with a separately versioned Ratatui adapter.
 - Adaptive semantic pretty-JSON, validated NDJSON, word wrapping, fixed-width
   text, line, and word formatters.
 - The `termosaic-tree-sitter` integration crate for highlighted or structurally

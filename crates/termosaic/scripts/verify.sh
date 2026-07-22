@@ -22,11 +22,17 @@ cargo clippy --all-targets --all-features -- -D warnings
 cargo check -p termosaic-tree-sitter
 cargo test -p termosaic-tree-sitter
 cargo clippy -p termosaic-tree-sitter --all-targets -- -D warnings
+cargo check -p termosaic-ratatui
+cargo test -p termosaic-ratatui
+cargo clippy -p termosaic-ratatui --all-targets -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps
 laidout_path="$(cd ../laidout && pwd -P)"
 termosaic_path="$(pwd -P)"
 cargo package -p termosaic --allow-dirty \
   --config "patch.crates-io.laidout.path='$laidout_path'"
 cargo package -p termosaic-tree-sitter --allow-dirty \
+  --config "patch.crates-io.laidout.path='$laidout_path'" \
+  --config "patch.crates-io.termosaic.path='$termosaic_path'"
+cargo package -p termosaic-ratatui --allow-dirty \
   --config "patch.crates-io.laidout.path='$laidout_path'" \
   --config "patch.crates-io.termosaic.path='$termosaic_path'"

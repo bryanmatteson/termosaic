@@ -1040,7 +1040,7 @@ fn map_reserve_error(error: laidout::ReserveError) -> HumanReserveError {
     }
 }
 
-fn map_render_error(error: laidout::RenderError) -> HumanLayoutError {
+pub(crate) fn map_render_error(error: laidout::RenderError) -> HumanLayoutError {
     match error {
         laidout::RenderError::WorkspaceCapacityOverflow {
             resource,

@@ -11,6 +11,7 @@ pub mod formatters;
 mod layout;
 mod render;
 pub mod semantic;
+mod styled;
 mod table;
 mod text;
 mod theme;
@@ -34,6 +35,7 @@ pub use console_api::{
 pub use layout::{
     Doc, HumanCostComponent, HumanPrepareError, HumanPreparedResource, PreparedDoc, TextLayout,
 };
+pub use styled::{StyledLine, StyledRun};
 pub use table::{
     Alignment, Cell, FixedColumn, FixedTable, FixedTableOptions, Overflow, TableError,
 };

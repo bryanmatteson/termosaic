@@ -1,4 +1,5 @@
 /target/
 /crates/*/target/
+/integration/*/target/
 proptest-regressions/
 .DS_Store
