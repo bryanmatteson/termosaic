@@ -1,6 +1,6 @@
 schema_version = 1
 baseline_version = "0.1.1"
-candidate_version = "0.2.0"
+candidate_version = "0.2.1"
 
 [[direct_change]]
 package = "laidout"
@@ -17,9 +17,26 @@ package = "console"
 kind = "pin"
 version = "0.16.4"
 
+[[direct_change]]
+package = "indicatif"
+kind = "update"
+version = "0.18.6"
+
+[[direct_change]]
+package = "serde_json"
+kind = "resolver-policy"
+version = "1.0.150"
+detail = "the candidate workspace lock pins the release used by all workspace members"
+
 [[dev_change]]
 package = "static_assertions"
 kind = "add"
+
+[[dev_change]]
+package = "syn"
+kind = "resolver-policy"
+version = "3.0.0"
+detail = "the candidate workspace lock pins the release used by the benchmark toolchain"
 
 [[dev_change]]
 package = "trybuild"

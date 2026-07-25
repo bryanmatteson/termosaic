@@ -81,16 +81,14 @@ mod probe_impl {
     /// so it works when either is redirected and never writes the escape
     /// sequence into a pipe.
     ///
-    /// Returns [`Background::Unknown`] rather than an error when there is no
-    /// controlling terminal, when the terminal does not answer within
-    /// `timeout`, or when the reply cannot be parsed. There is no recovery a
-    /// caller could perform that differs from "use the agnostic theme", so
-    /// there is no error to report.
+    /// Returns [`Background::Unknown`] when there is no controlling terminal,
+    /// the terminal does not answer within `timeout`, or the reply is invalid.
+    /// All three cases select the agnostic theme.
     ///
     /// The probe holds the terminal in raw mode for at most `timeout` and
     /// restores the previous settings on every exit path. Call it once during
-    /// startup, before any concurrent reader of the terminal exists; a probe
-    /// racing another reader may lose the reply to that reader.
+    /// startup, before any concurrent terminal reader exists. A concurrent
+    /// reader can consume the reply.
     pub fn probe(timeout: Duration) -> Background {
         match from_env() {
             Background::Unknown => query(timeout),
@@ -100,9 +98,7 @@ mod probe_impl {
 
     #[cfg(not(unix))]
     fn query(_timeout: Duration) -> Background {
-        // Windows consoles that support OSC 11 need a different console-mode
-        // dance than termios; until that exists, `COLORFGBG` is the only
-        // signal and it has already been consulted.
+        // Windows uses `COLORFGBG`; OSC 11 probing is Unix-only.
         Background::Unknown
     }
 

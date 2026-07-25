@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use termosaic::{
     AnsiColor, Color, ColorChoice, ColorDepth, Console, ConsoleOptions, DestinationOptions, Doc,
     HumanLayoutError, HumanLayoutOptions, HumanRenderError, HumanWorkspaceResource, OutputClass,
-    Stream, TerminalCapabilities, Theme, TokenStyle, tokens,
+    Stream, StyledRenderWorkspace, TerminalCapabilities, Theme, TokenStyle, tokens,
 };
 
 struct CountingAllocator;
@@ -131,9 +131,8 @@ fn fixture() -> (termosaic::PreparedDoc, Console, Arc<FixedState>) {
     .prepare()
     .unwrap();
     let state = Arc::new(FixedState::default());
-    // The caller-owned sink mutex is intentionally initialized before the
-    // measured boundary; arbitrary external `Write` allocation is not part of
-    // Termosaic's guarantee.
+    // The caller-owned sink mutex is initialized before the measured boundary.
+    // External `Write` allocation is outside Termosaic's guarantee.
     drop(
         state
             .bytes
@@ -185,6 +184,50 @@ fn complete_strict_fast_and_exact_document_calls_allocate_nothing() {
         let (result, calls) = measured(|| writer.doc_strict(&prepared, options));
         result.unwrap();
         black_box(state.length.load(Ordering::Relaxed));
+        assert_eq!(
+            calls,
+            [0, 0, 0],
+            "{:?}, allocation sizes [{}, {}]",
+            options.strategy(),
+            FIRST_ALLOCATION.load(Ordering::Relaxed),
+            SECOND_ALLOCATION.load(Ordering::Relaxed)
+        );
+    }
+}
+
+#[test]
+fn warmed_styled_workspace_reuses_layout_lines_runs_and_text() {
+    let _measurement = MEASUREMENT_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let doc = Doc::group(Doc::concat([
+        Doc::token_text(tokens::TEXT_LABEL, "alpha"),
+        Doc::line(),
+        Doc::text("beta gamma"),
+    ]));
+    let prepared = doc.prepare().unwrap();
+    let theme = Theme::builder("styled-allocation")
+        .rule(
+            tokens::TEXT_LABEL,
+            TokenStyle::bold(Color::Ansi(AnsiColor::BrightBlue)),
+        )
+        .unwrap()
+        .build()
+        .unwrap();
+    let mut workspace = StyledRenderWorkspace::new();
+    let width = NonZeroU16::new(8).unwrap();
+
+    for options in [HumanLayoutOptions::fast(), HumanLayoutOptions::exact()] {
+        workspace.release_capacity();
+        prepared
+            .render_styled_into(width, &theme, options, &mut workspace)
+            .unwrap();
+        let (line_count, calls) = measured(|| {
+            prepared
+                .render_styled_into(width, &theme, options, &mut workspace)
+                .map(|lines| lines.len())
+        });
+        assert!(line_count.unwrap() > 1);
         assert_eq!(
             calls,
             [0, 0, 0],

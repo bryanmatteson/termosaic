@@ -15,4 +15,4 @@ categories = ["command-line-interface"]
 
 [dependencies]
 ratatui-core = "0.1.2"
-termosaic = { version = "0.2.0", path = "../termosaic", default-features = false }
+termosaic = { version = "0.2.1", path = "../termosaic", default-features = false }

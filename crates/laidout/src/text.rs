@@ -91,8 +91,8 @@ fn content_doc(content: &str, width_mode: WidthMode) -> Result<Doc, TextError> {
             Kind::Symbol
         };
 
-        // Symbols are deliberately one run per character, matching the Go
-        // lexer and making punctuation independently taggable.
+        // Symbols are one run per character, matching the Go lexer and making
+        // punctuation independently taggable.
         if kind != Some(next_kind) || next_kind == Kind::Symbol {
             flush(&mut docs, &mut buffer, kind, width_mode)?;
             kind = Some(next_kind);
@@ -176,8 +176,8 @@ fn normalize(input: &str, options: IngestOptions) -> Result<String, TextError> {
 /// Convert arbitrary text into a reflowable document.
 ///
 /// Wide layouts reproduce normalized input: carriage returns become line
-/// feeds and tabs expand to configured source-line tab stops. Narrow layouts
-/// may replace horizontal whitespace inside a physical line with a break.
+/// feeds and tabs expand to configured source-line tab stops. Horizontal
+/// whitespace inside a physical line defines narrow-layout break opportunities.
 pub fn from_text(input: &str) -> Result<Doc, TextError> {
     from_text_with(input, IngestOptions::default())
 }

@@ -29,8 +29,8 @@ assert_eq!(rendered.text(), "status ready");
 ```
 
 The borrowed result and its annotation resolvers remain valid only while the
-workspace is exclusively borrowed. Use `render()` for an ergonomic owned
-result. For predictable repeated rendering, warm the exact prepared
+workspace is exclusively borrowed. `render()` returns an owned result.
+For predictable repeated rendering, warm the exact prepared
 document/width/strategy, retain `workspace.capacity()`, then switch to Fixed:
 
 ```rust
@@ -52,8 +52,8 @@ assert_eq!(workspace.capacity(), frozen);
 
 Insufficient Fixed storage returns a typed `WorkspaceExhausted`; it never
 changes strategy or publishes an approximate layout. `release_capacity()`
-drops retained high-water storage. A later Growable call can regrow it, while a
-later Fixed call reports ordinary capacity exhaustion.
+drops retained high-water storage. A later Growable call regrows it. A later
+Fixed call reports ordinary capacity exhaustion.
 
 ## Semantics
 

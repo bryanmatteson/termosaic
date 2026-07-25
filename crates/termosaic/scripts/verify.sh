@@ -12,6 +12,7 @@ cargo check --no-default-features --features serde
 cargo check --no-default-features --features json
 cargo check --no-default-features --features progress
 cargo check --no-default-features --features adaptive-tables
+cargo check --no-default-features --features background-probe
 cargo check --all-features
 cargo check --target i686-unknown-linux-gnu --all-features --lib
 cargo test --no-default-features

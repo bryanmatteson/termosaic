@@ -1,4 +1,4 @@
-//! Allocating convenience rendering built on the reusable prepared kernel.
+//! Owned rendering built on the reusable prepared kernel.
 
 use std::collections::TryReserveError;
 use std::fmt;

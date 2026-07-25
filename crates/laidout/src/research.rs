@@ -1,8 +1,8 @@
 //! Allocating compatibility engines for arbitrary cost models.
 //!
-//! This module is intentionally separate from the compact prepared consumer
-//! kernel. It favors a small, inspectable oracle implementation over bounded
-//! storage and is available only with the `research` feature.
+//! This module is separate from the compact prepared consumer kernel. It
+//! favors a small, inspectable oracle implementation over bounded storage and
+//! is available only with the `research` feature.
 
 use std::ops::Range;
 use std::rc::Rc;

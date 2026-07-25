@@ -35,7 +35,7 @@ pub use console_api::{
 pub use layout::{
     Doc, HumanCostComponent, HumanPrepareError, HumanPreparedResource, PreparedDoc, TextLayout,
 };
-pub use styled::{StyledLine, StyledRun};
+pub use styled::{StyledLine, StyledRenderWorkspace, StyledRun};
 pub use table::{
     Alignment, Cell, FixedColumn, FixedTable, FixedTableOptions, Overflow, TableError,
 };

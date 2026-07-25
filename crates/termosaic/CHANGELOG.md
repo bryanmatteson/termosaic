@@ -2,6 +2,20 @@
 
 All notable changes to Termosaic are documented here.
 
+## 0.2.1 - 2026-07-24
+
+### Added
+
+- `StyledRenderWorkspace` and `render_styled_into` for retained, allocation-free
+  styled rendering after warm-up.
+- Explicit stdio and injected-writer presets for common human, machine-text,
+  opaque-byte, and non-terminal console configurations.
+
+### Changed
+
+- Updated the optional progress backend to Indicatif 0.18.6, removing the
+  unmaintained `number_prefix` dependency.
+
 ## 0.2.0 - 2026-07-19
 
 ### Added
@@ -15,6 +29,9 @@ All notable changes to Termosaic are documented here.
   consumers, with a separately versioned Ratatui adapter.
 - Adaptive semantic pretty-JSON, validated NDJSON, word wrapping, fixed-width
   text, line, and word formatters.
+- Exact `ByteSize` formatting with human-scale binary units.
+- Background-aware dark, light, and agnostic theme selection, with optional
+  bounded OSC 11 probing behind `background-probe`.
 - The `termosaic-tree-sitter` integration crate for highlighted or structurally
   formatted syntax trees.
 

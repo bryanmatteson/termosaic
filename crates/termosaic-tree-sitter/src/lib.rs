@@ -5,26 +5,26 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 
 use termosaic::{Doc, TokenId, tokens};
-use tree_sitter::{Node, Tree};
+use tree_sitter::{Language, Node, QueryError, Tree};
 use tree_sitter_highlight::{Highlight, HighlightConfiguration, HighlightEvent, Highlighter};
 use unicode_width::UnicodeWidthStr;
 
 pub use tree_sitter;
 pub use tree_sitter_highlight;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 struct CaptureMapping {
     name: String,
     tokens: Box<[TokenId]>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Eq, PartialEq)]
 struct CaptureMapData {
     entries: Box<[CaptureMapping]>,
 }
 
 /// Ordered Tree-sitter highlight names and their Termosaic semantic tokens.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CaptureMap(Arc<CaptureMapData>);
 
 impl CaptureMap {
@@ -52,6 +52,15 @@ impl CaptureMap {
         CaptureMapBuilder {
             entries: self.0.entries.to_vec(),
         }
+    }
+
+    /// Whether two maps assign the same ordered capture names and token stacks.
+    ///
+    /// Tree-sitter highlight indices are positional, so injection-compatible
+    /// maps must match in both content and order. Independently constructed
+    /// equivalent maps are compatible.
+    pub fn is_compatible_with(&self, other: &Self) -> bool {
+        self == other
     }
 
     fn configure(&self, configuration: &mut HighlightConfiguration) {
@@ -133,6 +142,31 @@ impl CaptureMapBuilder {
         Ok(self)
     }
 
+    /// Inserts or replaces one capture mapping.
+    ///
+    /// Applies application overrides and language-specific additions through
+    /// one operation.
+    pub fn set(
+        &mut self,
+        name: impl Into<String>,
+        tokens: impl IntoIterator<Item = TokenId>,
+    ) -> Result<&mut Self, CaptureMapError> {
+        let name = name.into();
+        if name.is_empty() {
+            return Err(CaptureMapError::EmptyName);
+        }
+        let tokens = tokens.into_iter().collect::<Vec<_>>().into_boxed_slice();
+        if tokens.is_empty() {
+            return Err(CaptureMapError::NoTokens { name });
+        }
+        if let Some(entry) = self.entries.iter_mut().find(|entry| entry.name == name) {
+            entry.tokens = tokens;
+        } else {
+            self.entries.push(CaptureMapping { name, tokens });
+        }
+        Ok(self)
+    }
+
     pub fn remove(&mut self, name: &str) -> Result<&mut Self, CaptureMapError> {
         let Some(index) = self.entries.iter().position(|entry| entry.name == name) else {
             return Err(CaptureMapError::UnknownName {
@@ -170,6 +204,76 @@ pub struct LanguageConfiguration {
 }
 
 impl LanguageConfiguration {
+    /// Builds and binds a Tree-sitter highlight configuration in one step.
+    pub fn from_language(
+        language: Language,
+        name: impl Into<String>,
+        highlights_query: &str,
+        injection_query: &str,
+        locals_query: &str,
+        captures: CaptureMap,
+    ) -> Result<Self, QueryError> {
+        let configuration = HighlightConfiguration::new(
+            language,
+            name,
+            highlights_query,
+            injection_query,
+            locals_query,
+        )?;
+        Ok(Self::new(configuration, captures))
+    }
+
+    /// Builds a highlight-only language configuration using
+    /// [`CaptureMap::standard`].
+    pub fn standard(
+        language: Language,
+        name: impl Into<String>,
+        highlights_query: &str,
+    ) -> Result<Self, QueryError> {
+        Self::standard_with_queries(language, name, highlights_query, "", "")
+    }
+
+    /// Builds a language configuration with injection and local-variable
+    /// queries using [`CaptureMap::standard`].
+    pub fn standard_with_queries(
+        language: Language,
+        name: impl Into<String>,
+        highlights_query: &str,
+        injection_query: &str,
+        locals_query: &str,
+    ) -> Result<Self, QueryError> {
+        Self::from_language(
+            language,
+            name,
+            highlights_query,
+            injection_query,
+            locals_query,
+            CaptureMap::standard(),
+        )
+    }
+
+    /// Builds an injection configuration with the parent's capture map.
+    ///
+    /// Sharing one map guarantees that highlight indices from the injected
+    /// language resolve through the same Termosaic token vocabulary.
+    pub fn for_injection(
+        parent: &Self,
+        language: Language,
+        name: impl Into<String>,
+        highlights_query: &str,
+        injection_query: &str,
+        locals_query: &str,
+    ) -> Result<Self, QueryError> {
+        Self::from_language(
+            language,
+            name,
+            highlights_query,
+            injection_query,
+            locals_query,
+            parent.captures.clone(),
+        )
+    }
+
     pub fn new(mut configuration: HighlightConfiguration, captures: CaptureMap) -> Self {
         captures.configure(&mut configuration);
         Self {
@@ -357,7 +461,7 @@ impl SemanticHighlighter {
             source.as_bytes(),
             cancellation_flag,
             |name| match injection_callback(name) {
-                Some(injection) if Arc::ptr_eq(&captures.0, &injection.captures.0) => {
+                Some(injection) if captures.is_compatible_with(&injection.captures) => {
                     Some(&injection.inner)
                 }
                 Some(_) => {
@@ -538,7 +642,7 @@ pub enum HighlightError {
     UnbalancedHighlightEnd,
     #[error("Tree-sitter left {count} highlight scopes open")]
     UnclosedHighlights { count: usize },
-    #[error("an injected language uses a different capture map")]
+    #[error("an injected language uses an incompatible capture map or capture order")]
     InjectionCaptureMapMismatch,
     #[error("highlighted source display column overflowed usize")]
     DisplayColumnOverflow,
@@ -604,7 +708,7 @@ mod tests {
         OutputClass, Stream, TerminalCapabilities, Theme, TokenStyle,
     };
     use tree_sitter::Parser;
-    use tree_sitter_highlight::{Highlight, HighlightConfiguration, HighlightEvent};
+    use tree_sitter_highlight::{Highlight, HighlightEvent};
 
     use super::*;
 
@@ -639,24 +743,20 @@ mod tests {
 
     fn render(doc: &Doc, theme: Theme, color: ColorChoice) -> String {
         let capture = Capture::default();
-        let destination = DestinationOptions {
-            output_class: OutputClass::Human,
+        let destination = DestinationOptions::new(
+            OutputClass::Human,
             color,
-            terminal: TerminalCapabilities {
+            TerminalCapabilities {
                 is_terminal: color == ColorChoice::Always,
                 color_depth: ColorDepth::Ansi16,
                 width: NonZeroU16::new(80),
                 interactive_cursor: false,
             },
-        };
+        );
         let console = Console::with_writers(
             capture.clone(),
             io::sink(),
-            ConsoleOptions {
-                stdout: destination,
-                stderr: destination,
-                theme,
-            },
+            ConsoleOptions::new(destination, destination, theme),
         )
         .expect("Tree-sitter test console");
         console
@@ -670,24 +770,24 @@ mod tests {
     fn capture_map() -> CaptureMap {
         let mut builder = CaptureMap::standard().customize();
         builder
-            .insert("string.special.key", [tokens::SYNTAX_PROPERTY])
+            .set("string.special.key", [tokens::SYNTAX_PROPERTY])
             .expect("JSON property capture");
         builder
-            .insert("escape", [tokens::SYNTAX_STRING_ESCAPE])
+            .set("escape", [tokens::SYNTAX_STRING_ESCAPE])
             .expect("JSON escape capture");
         builder.build()
     }
 
     fn json_configuration(captures: CaptureMap) -> LanguageConfiguration {
-        let configuration = HighlightConfiguration::new(
+        LanguageConfiguration::from_language(
             tree_sitter_json::LANGUAGE.into(),
             "json",
             tree_sitter_json::HIGHLIGHTS_QUERY,
             "",
             "",
+            captures,
         )
-        .expect("JSON highlight query");
-        LanguageConfiguration::new(configuration, captures)
+        .expect("JSON highlight query")
     }
 
     #[test]
@@ -705,6 +805,85 @@ mod tests {
                 format!("{source}\n")
             );
         }
+    }
+
+    #[test]
+    fn standard_language_configuration_handles_common_captures() {
+        let configuration = LanguageConfiguration::standard(
+            tree_sitter_json::LANGUAGE.into(),
+            "json",
+            tree_sitter_json::HIGHLIGHTS_QUERY,
+        )
+        .expect("JSON highlight query");
+        let doc = SemanticHighlighter::new()
+            .document(&configuration, "true", &CodeOptions::new())
+            .expect("highlight JSON");
+        assert_eq!(
+            render(&doc, termosaic::themes::default(), ColorChoice::Never),
+            "true\n"
+        );
+    }
+
+    #[test]
+    fn capture_set_adds_and_overrides_without_branching() {
+        let mut captures = CaptureMap::standard().customize();
+        captures
+            .set("keyword", [tokens::STATUS_WARNING])
+            .expect("override existing capture")
+            .set("custom", [tokens::STATUS_SUCCESS])
+            .expect("add custom capture");
+        let captures = captures.build();
+
+        assert_eq!(
+            captures
+                .entries()
+                .find(|(name, _)| *name == "keyword")
+                .expect("keyword mapping")
+                .1,
+            &[tokens::STATUS_WARNING]
+        );
+        assert_eq!(
+            captures
+                .entries()
+                .find(|(name, _)| *name == "custom")
+                .expect("custom mapping")
+                .1,
+            &[tokens::STATUS_SUCCESS]
+        );
+    }
+
+    #[test]
+    fn independently_built_equivalent_capture_maps_are_injection_compatible() {
+        let first = CaptureMap::standard();
+        let second = CaptureMap::standard();
+        assert!(first.is_compatible_with(&second));
+
+        let mut changed = second.customize();
+        changed
+            .set("keyword", [tokens::STATUS_WARNING])
+            .expect("change keyword mapping");
+        assert!(!first.is_compatible_with(&changed.build()));
+
+        let parent = LanguageConfiguration::standard(
+            tree_sitter_json::LANGUAGE.into(),
+            "json",
+            tree_sitter_json::HIGHLIGHTS_QUERY,
+        )
+        .expect("parent language");
+        let injection = LanguageConfiguration::for_injection(
+            &parent,
+            tree_sitter_json::LANGUAGE.into(),
+            "json-injection",
+            tree_sitter_json::HIGHLIGHTS_QUERY,
+            "",
+            "",
+        )
+        .expect("injection language");
+        assert!(
+            parent
+                .capture_map()
+                .is_compatible_with(injection.capture_map())
+        );
     }
 
     #[test]

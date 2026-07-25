@@ -9,9 +9,9 @@ use crate::{Doc, TextLayout};
 /// A quantity of bytes that renders itself at a human-readable scale.
 ///
 /// The value is carried exactly as a byte count; scaling happens only at
-/// display time, so no precision is lost by storing a size in this type. Use
-/// it wherever a raw byte count would otherwise be printed — machine-readable
-/// output should keep emitting the underlying `u64` from [`ByteSize::as_u64`].
+/// display time, so no precision is lost by storing a size in this type.
+/// Machine-readable output emits the underlying `u64` from
+/// [`ByteSize::as_u64`].
 ///
 /// Units advance by 1024, matching `du -h` and `ls -h`, and are labelled `B`,
 /// `KB`, `MB`, `GB`, `TB`, `PB`, `EB`. The labels are the customary ones
@@ -142,7 +142,7 @@ const DEFAULT_TAB_WIDTH: NonZeroU8 = match NonZeroU8::new(4) {
     None => panic!("default tab width must be nonzero"),
 };
 
-/// Build prose whose horizontal whitespace may become line breaks.
+/// Build prose whose horizontal whitespace defines line-break opportunities.
 ///
 /// Horizontal whitespace is collapsed. Explicit line boundaries, including
 /// blank and trailing lines, remain hard boundaries.

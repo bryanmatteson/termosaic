@@ -18,21 +18,20 @@ use termosaic::tokens;
 use termosaic_tree_sitter::{
     CaptureMap, CodeOptions, LanguageConfiguration, SemanticHighlighter,
 };
-use tree_sitter_highlight::HighlightConfiguration;
 
 # fn example() -> Result<(), Box<dyn std::error::Error>> {
 let mut captures = CaptureMap::standard().customize();
-captures.insert("string.special.key", [tokens::SYNTAX_PROPERTY])?;
-captures.insert("escape", [tokens::SYNTAX_STRING_ESCAPE])?;
+captures.set("string.special.key", [tokens::SYNTAX_PROPERTY])?;
+captures.set("escape", [tokens::SYNTAX_STRING_ESCAPE])?;
 
-let highlights = HighlightConfiguration::new(
+let language = LanguageConfiguration::from_language(
     tree_sitter_json::LANGUAGE.into(),
     "json",
     tree_sitter_json::HIGHLIGHTS_QUERY,
     "",
     "",
+    captures.build(),
 )?;
-let language = LanguageConfiguration::new(highlights, captures.build());
 let options = CodeOptions::new().root_token(tokens::LANGUAGE_JSON);
 let doc = SemanticHighlighter::new().document(
     &language,
@@ -46,7 +45,27 @@ let doc = SemanticHighlighter::new().document(
 
 The grammar in this example is a development dependency only; consumers select
 and version their own Tree-sitter grammars. The crate supports Rust 1.88 and
-newer, matching Termosaic itself.
+newer, matching Termosaic itself. `LanguageConfiguration::standard(language,
+name, highlights_query)` is the shortest path for grammars whose queries use
+the standard capture vocabulary. `standard_with_queries` adds injection and
+local-variable queries, `from_language` accepts a customized `CaptureMap`, and
+`new` remains available for applications that already own a raw
+`HighlightConfiguration`.
+
+Injected languages use the same ordered capture vocabulary because Tree-sitter
+highlight indices are positional. `LanguageConfiguration::for_injection`
+reuses the parent map. Independently built maps are accepted when
+`CaptureMap::is_compatible_with` confirms matching names, order, and token
+stacks.
+
+## Dependency compatibility
+
+This release targets `tree-sitter` and `tree-sitter-highlight` 0.26.11 and
+compatible 0.26 patch releases. Both crates are re-exported as
+`termosaic_tree_sitter::tree_sitter` and
+`termosaic_tree_sitter::tree_sitter_highlight`. These paths avoid
+duplicate-version type mismatches. Grammar crates remain application-selected
+and are not dependencies of this adapter.
 
 ## License
 

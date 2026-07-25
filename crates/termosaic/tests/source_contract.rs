@@ -14,7 +14,7 @@ fn package_and_feature_contract_is_exact() {
     let manifest = read_toml(Path::new("Cargo.toml"));
     let package = manifest["package"].as_table().expect("package table");
     assert_eq!(package["name"].as_str(), Some("termosaic"));
-    assert_eq!(package["version"].as_str(), Some("0.2.0"));
+    assert_eq!(package["version"].as_str(), Some("0.2.1"));
     assert_eq!(package["rust-version"].as_str(), Some("1.88"));
     assert_eq!(
         package["repository"].as_str(),
@@ -58,6 +58,21 @@ fn package_and_feature_contract_is_exact() {
     }
     assert!(!dependencies.contains_key("colored"));
     assert_eq!(dependencies["console"].as_str(), Some("=0.16.4"));
+    let indicatif = dependencies["indicatif"]
+        .as_table()
+        .expect("indicatif dependency");
+    assert_eq!(indicatif["version"].as_str(), Some("0.18.6"));
+    assert_eq!(indicatif["optional"].as_bool(), Some(true));
+    assert_eq!(indicatif["default-features"].as_bool(), Some(false));
+    assert_eq!(
+        indicatif["features"]
+            .as_array()
+            .expect("indicatif features")
+            .iter()
+            .map(|feature| feature.as_str().expect("indicatif feature"))
+            .collect::<BTreeSet<_>>(),
+        BTreeSet::from(["unicode-width"])
+    );
     let laidout = dependencies["laidout"]
         .as_table()
         .expect("laidout dependency");
@@ -94,7 +109,7 @@ fn tree_sitter_package_contract_is_publishable_and_exact() {
     let termosaic = dependencies["termosaic"]
         .as_table()
         .expect("termosaic dependency");
-    assert_eq!(termosaic["version"].as_str(), Some("0.2.0"));
+    assert_eq!(termosaic["version"].as_str(), Some("0.2.1"));
     assert_eq!(termosaic["path"].as_str(), Some("../termosaic"));
     assert_eq!(termosaic["default-features"].as_bool(), Some(false));
     assert_eq!(dependencies["tree-sitter"].as_str(), Some("0.26.11"));
@@ -127,7 +142,7 @@ fn ratatui_package_contract_is_publishable_and_exact() {
     let termosaic = dependencies["termosaic"]
         .as_table()
         .expect("termosaic dependency");
-    assert_eq!(termosaic["version"].as_str(), Some("0.2.0"));
+    assert_eq!(termosaic["version"].as_str(), Some("0.2.1"));
     assert_eq!(termosaic["path"].as_str(), Some("../termosaic"));
     assert_eq!(termosaic["default-features"].as_bool(), Some(false));
     assert_eq!(dependencies["ratatui-core"].as_str(), Some("0.1.2"));

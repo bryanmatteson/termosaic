@@ -113,9 +113,9 @@ struct ActiveProgress {
 pub(crate) struct ProgressCoordinator {
     /// Serializes progress construction, mutation, suspension, and teardown.
     ///
-    /// The active-slot mutex alone is insufficient: a suspension that clones a
-    /// bar and then observes a replacement bar can clear or redraw the wrong
-    /// terminal record. This guard spans the complete backend operation.
+    /// The active-slot mutex alone is insufficient. A suspension that clones a
+    /// bar before replacement targets the wrong terminal record. This guard
+    /// spans the complete backend operation.
     operation: Mutex<()>,
     active: Mutex<Option<ActiveProgress>>,
     has_active: AtomicBool,

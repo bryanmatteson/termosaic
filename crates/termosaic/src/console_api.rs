@@ -85,6 +85,117 @@ pub struct StdioOptions {
     pub theme: Theme,
 }
 
+impl TerminalCapabilities {
+    /// Capabilities for a pipe, file, memory buffer, or other non-terminal sink.
+    pub const fn non_terminal() -> Self {
+        Self {
+            is_terminal: false,
+            color_depth: ColorDepth::Ansi16,
+            width: None,
+            interactive_cursor: false,
+        }
+    }
+}
+
+impl DestinationOptions {
+    /// Creates explicit options for an injected destination.
+    pub const fn new(
+        output_class: OutputClass,
+        color: ColorChoice,
+        terminal: TerminalCapabilities,
+    ) -> Self {
+        Self {
+            output_class,
+            color,
+            terminal,
+        }
+    }
+
+    /// Creates options for a non-terminal destination.
+    pub const fn non_terminal(output_class: OutputClass) -> Self {
+        Self::new(
+            output_class,
+            ColorChoice::Never,
+            TerminalCapabilities::non_terminal(),
+        )
+    }
+}
+
+impl ConsoleOptions {
+    /// Creates options for two explicitly configured destinations.
+    pub fn new(stdout: DestinationOptions, stderr: DestinationOptions, theme: Theme) -> Self {
+        Self {
+            stdout,
+            stderr,
+            theme,
+        }
+    }
+
+    /// Creates non-terminal options for injected writers.
+    pub fn non_terminal(stdout: OutputClass, stderr: OutputClass, theme: Theme) -> Self {
+        Self::new(
+            DestinationOptions::non_terminal(stdout),
+            DestinationOptions::non_terminal(stderr),
+            theme,
+        )
+    }
+}
+
+impl StdioDestinationOptions {
+    /// Creates explicit policy for one detected stdio destination.
+    pub const fn new(output_class: OutputClass, color: ColorChoice) -> Self {
+        Self {
+            output_class,
+            color,
+        }
+    }
+
+    /// Human output with automatic terminal color detection.
+    pub const fn human() -> Self {
+        Self::new(OutputClass::Human, ColorChoice::Auto)
+    }
+
+    /// Machine text with styling disabled.
+    pub const fn machine_text() -> Self {
+        Self::new(OutputClass::MachineText, ColorChoice::Never)
+    }
+
+    /// Opaque bytes with styling disabled.
+    pub const fn opaque_bytes() -> Self {
+        Self::new(OutputClass::OpaqueBytes, ColorChoice::Never)
+    }
+
+    /// Overrides color selection while retaining the output class.
+    pub const fn with_color(mut self, color: ColorChoice) -> Self {
+        self.color = color;
+        self
+    }
+}
+
+impl StdioOptions {
+    /// Creates stdio options with independent destination policy.
+    pub fn new(
+        stdout: StdioDestinationOptions,
+        stderr: StdioDestinationOptions,
+        theme: Theme,
+    ) -> Self {
+        Self {
+            stdout,
+            stderr,
+            theme,
+        }
+    }
+
+    /// Creates a human-output console for both stdout and stderr.
+    pub fn human(theme: Theme) -> Self {
+        Self::new(
+            StdioDestinationOptions::human(),
+            StdioDestinationOptions::human(),
+            theme,
+        )
+    }
+}
+
 pub struct Console {
     pub(crate) stdout: Arc<DestinationState>,
     pub(crate) stderr: Arc<DestinationState>,
@@ -221,9 +332,9 @@ fn destination<W: Write + Send + 'static>(
     color_enabled: bool,
 ) -> Arc<DestinationState> {
     let sink: Arc<Mutex<Box<dyn Write + Send>>> = Arc::new(Mutex::new(Box::new(writer)));
-    // `std::sync::Mutex` may lazily initialize platform storage on its first
-    // lock. Destination construction is outside every strict rendering
-    // boundary, so initialize the library-owned sink lock here.
+    // `std::sync::Mutex` lazily initializes platform storage on some targets.
+    // Destination construction initializes the library-owned sink lock before
+    // every strict rendering boundary.
     {
         let _initialized = sink.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     }

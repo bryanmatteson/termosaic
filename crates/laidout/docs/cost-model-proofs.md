@@ -25,10 +25,10 @@ of shared DAG nodes. It establishes:
 - every newline-cost and explicit-penalty sum fits `u64`.
 
 An unrepresentable acceptance bound returns `PrepareError` before solving.
-Advisory work-count metadata may instead be `None`; it is not used to justify
-cost arithmetic. Every runtime addition, column addition, multiplication, and
-subtraction remains checked and returns `CostDomainViolation` if the prepared
-invariant is ever broken.
+Advisory work-count metadata is optional and never justifies cost arithmetic.
+Every runtime addition, column addition, multiplication, and subtraction
+remains checked and returns `CostDomainViolation` if the prepared invariant is
+broken.
 
 For a `u32` column and width, the overflow potential is based on
 `q(c) = max(0, c - page_width)`. Thus `q(c) <= 2^32 - 1`, and one line contributes
@@ -61,7 +61,7 @@ components. Commutativity gives the symmetric argument.
 Strict preservation is necessary for preferred-tie pruning. Saturation is
 therefore forbidden. For `a = (0, 1)`, `b = (0, 0)`, and
 `c = (0, u64::MAX)`, saturation turns the initially strict `b < a` into an
-equal result after extension, which can change the preferred derivation.
+equal result after extension and changes the preferred derivation.
 
 ## Text, newline, and penalty laws
 

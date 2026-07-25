@@ -1,7 +1,8 @@
 use std::num::NonZeroU16;
 
 use termosaic::{
-    AnsiColor, Color, Doc, HumanLayoutOptions, StyledLine, TextLayout, Theme, TokenStyle, tokens,
+    AnsiColor, Color, Doc, HumanLayoutOptions, StyledLine, StyledRenderWorkspace, TextLayout,
+    Theme, TokenStyle, tokens,
 };
 
 fn width(columns: u16) -> NonZeroU16 {
@@ -195,4 +196,49 @@ fn prepared_and_unprepared_rendering_agree() {
         .expect("prepared rendering succeeds");
 
     assert_eq!(from_doc, from_prepared);
+}
+
+#[test]
+fn reusable_workspace_matches_owned_output_across_widths_and_strategies() {
+    let theme = Theme::builder("test")
+        .rule(
+            tokens::STATUS_SUCCESS,
+            TokenStyle::foreground(Color::Ansi(AnsiColor::Green)),
+        )
+        .expect("status.success rule is new")
+        .build()
+        .expect("theme builds");
+    let doc = Doc::group(Doc::concat([
+        Doc::token_text(tokens::STATUS_SUCCESS, "alpha"),
+        Doc::line(),
+        Doc::text("beta gamma"),
+    ]));
+    let prepared = doc.prepare().expect("document prepares");
+    let mut workspace = StyledRenderWorkspace::new();
+
+    for (columns, options) in [
+        (8, HumanLayoutOptions::fast()),
+        (20, HumanLayoutOptions::exact()),
+        (12, HumanLayoutOptions::fast()),
+    ] {
+        let width = width(columns);
+        let expected = prepared
+            .render_styled(width, &theme, options)
+            .expect("owned styled rendering");
+        let actual = prepared
+            .render_styled_into(width, &theme, options, &mut workspace)
+            .expect("reusable styled rendering");
+        assert_eq!(actual, expected);
+    }
+
+    workspace.release_capacity();
+    let after_release = prepared
+        .render_styled_into(
+            width(12),
+            &theme,
+            HumanLayoutOptions::fast(),
+            &mut workspace,
+        )
+        .expect("workspace regrows after release");
+    assert!(!after_release.is_empty());
 }

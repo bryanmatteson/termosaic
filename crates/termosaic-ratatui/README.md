@@ -2,21 +2,16 @@
 
 Ratatui rendering for Termosaic styled documents.
 
-Termosaic lays out semantic documents with application-owned themes;
-`termosaic-ratatui` converts the resulting styled lines into `ratatui-core`
-text so cell-grid hosts can paint them without ANSI escapes. It targets
-`ratatui-core` only, so it works with any ratatui version or backend built on
-the same core — including hosting shells such as TurtleTap surfaces.
+Termosaic lays out semantic documents with application-owned themes.
+`termosaic-ratatui` converts styled lines into `ratatui-core` text without ANSI
+escapes. It integrates with Ratatui hosts that resolve a compatible
+`ratatui-core`.
 
 ## Example
 
 ```rust
-use std::num::NonZeroU16;
-
-use ratatui_core::buffer::Buffer;
-use ratatui_core::layout::Rect;
-use ratatui_core::widgets::Widget;
 use termosaic::{AnsiColor, Color, Doc, HumanLayoutOptions, Theme, TokenStyle, tokens};
+use termosaic_ratatui::ratatui_core::{buffer::Buffer, layout::Rect};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let theme = Theme::builder("demo")
@@ -26,24 +21,42 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         )?
         .build()?;
     let doc = Doc::token_text(tokens::STATUS_SUCCESS, "ready");
-    let lines = doc.render_styled(
-        NonZeroU16::new(20).expect("non-zero"),
-        &theme,
-        HumanLayoutOptions::fast(),
-    )?;
 
     let area = Rect::new(0, 0, 20, 1);
     let mut buffer = Buffer::empty(area);
-    termosaic_ratatui::to_text(&lines).render(area, &mut buffer);
+    termosaic_ratatui::render_doc(
+        &doc,
+        &theme,
+        HumanLayoutOptions::fast(),
+        area,
+        &mut buffer,
+    )?;
     Ok(())
 }
 ```
 
-Layout happens in Termosaic at a chosen column width; conversion here is
-width-independent. Hosts that resize — a TurtleTap `Surface`, for example —
-re-render the prepared document when the target area's width changes and paint
-the converted text each frame.
+Termosaic performs layout at the selected column width. Conversion is
+width-independent. Resizable hosts prepare the document once, retain a
+`RatatuiRenderer`, and call `render_prepared_doc` with the current area each
+frame. The renderer reuses layout and styled buffers and paints runs directly,
+without intermediate Ratatui `Text` or `Line` vectors.
+
+The lower-level `to_style`, `to_color`, `to_line`, and `to_text` functions serve
+hosts that own layout or painting. `StyleConverter` and
+`RatatuiRenderer::with_converter` define application color quantization and
+palette substitution.
 
 RGB colors convert to `ratatui` RGB values directly; the ANSI fallback carried
 by Termosaic colors is not consulted because color-depth policy belongs to the
 ratatui backend.
+
+## Dependency compatibility
+
+This release uses `ratatui-core = "0.1.2"`. Public Ratatui types are re-exported
+through `termosaic_ratatui::ratatui_core`, preventing duplicate-version type
+mismatches. Full `ratatui` integrations resolve a `ratatui-core` release
+compatible with this adapter.
+
+## License
+
+MIT

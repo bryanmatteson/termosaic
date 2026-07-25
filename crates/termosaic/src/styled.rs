@@ -7,8 +7,9 @@
 //! [`TokenStyle`]; color depth and fallback selection remain the consumer's
 //! concern because cell renderers own their terminal capabilities.
 
+use std::convert::Infallible;
+use std::fmt;
 use std::num::{NonZeroU16, NonZeroU32};
-use std::ops::Range;
 
 use crate::console_api::map_render_error;
 use crate::layout::render_options;
@@ -42,20 +43,164 @@ impl StyledRun {
 }
 
 /// One rendered line of styled fragments, without a trailing line break.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Default)]
 pub struct StyledLine {
     runs: Vec<StyledRun>,
+    used_runs: usize,
 }
+
+impl Clone for StyledLine {
+    fn clone(&self) -> Self {
+        Self {
+            runs: self.runs().to_vec(),
+            used_runs: self.used_runs,
+        }
+    }
+}
+
+impl fmt::Debug for StyledLine {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("StyledLine")
+            .field("runs", &self.runs())
+            .finish()
+    }
+}
+
+impl PartialEq for StyledLine {
+    fn eq(&self, other: &Self) -> bool {
+        self.runs() == other.runs()
+    }
+}
+
+impl Eq for StyledLine {}
 
 impl StyledLine {
     /// Styled fragments in display order.
     pub fn runs(&self) -> &[StyledRun] {
-        &self.runs
+        &self.runs[..self.used_runs]
     }
 
     /// Concatenated text of the line.
     pub fn text(&self) -> String {
-        self.runs.iter().map(StyledRun::text).collect()
+        self.runs().iter().map(StyledRun::text).collect()
+    }
+}
+
+/// Retained storage for repeated styled rendering.
+///
+/// The workspace owns both layout scratch storage and styled output buffers.
+/// After a document has been rendered once at the required high-water mark,
+/// subsequent compatible renders reuse those allocations. The returned lines
+/// borrow the workspace and remain valid until its next mutable use.
+pub struct StyledRenderWorkspace {
+    layout: laidout::RenderWorkspace,
+    output: StyledOutputWorkspace,
+}
+
+#[derive(Default)]
+struct StyledOutputWorkspace {
+    lines: Vec<StyledLine>,
+    used_lines: usize,
+}
+
+impl Default for StyledRenderWorkspace {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl StyledRenderWorkspace {
+    /// Creates an empty growable styled-rendering workspace.
+    pub fn new() -> Self {
+        Self {
+            layout: laidout::RenderWorkspace::growable(),
+            output: StyledOutputWorkspace::default(),
+        }
+    }
+
+    /// Releases every retained layout and styled-output allocation.
+    pub fn release_capacity(&mut self) {
+        self.layout.release_capacity();
+        self.output = StyledOutputWorkspace::default();
+    }
+}
+
+impl StyledOutputWorkspace {
+    fn reset(&mut self) {
+        self.used_lines = 0;
+        self.push_line();
+    }
+
+    fn push_line(&mut self) {
+        if self.used_lines == self.lines.len() {
+            self.lines.push(StyledLine::default());
+        }
+        self.lines[self.used_lines].used_runs = 0;
+        self.used_lines += 1;
+    }
+
+    fn push_text(&mut self, value: &str, token: &TokenId, style: TokenStyle) {
+        if value.is_empty() {
+            return;
+        }
+        let line = self
+            .lines
+            .get_mut(self.used_lines - 1)
+            .expect("styled output always has a current line");
+        if line.used_runs > 0 {
+            let last = &mut line.runs[line.used_runs - 1];
+            if last.token == *token && last.style == style {
+                last.text.push_str(value);
+                return;
+            }
+        }
+        if line.used_runs == line.runs.len() {
+            line.runs.push(StyledRun {
+                text: String::new(),
+                token: token.clone(),
+                style,
+            });
+        } else {
+            let run = &mut line.runs[line.used_runs];
+            run.text.clear();
+            run.token.clone_from(token);
+            run.style = style;
+        }
+        let run = &mut line.runs[line.used_runs];
+        run.text.push_str(value);
+        line.used_runs += 1;
+    }
+
+    fn push_indent(&mut self, indent: u32, token: &TokenId, style: TokenStyle) {
+        if indent == 0 {
+            return;
+        }
+        let line = self
+            .lines
+            .get_mut(self.used_lines - 1)
+            .expect("styled output always has a current line");
+        if line.used_runs == line.runs.len() {
+            line.runs.push(StyledRun {
+                text: String::new(),
+                token: token.clone(),
+                style,
+            });
+        } else {
+            let run = &mut line.runs[line.used_runs];
+            run.text.clear();
+            run.token.clone_from(token);
+            run.style = style;
+        }
+        let run = &mut line.runs[line.used_runs];
+        for _ in 0..indent {
+            run.text.push(' ');
+        }
+        line.used_runs += 1;
+    }
+
+    fn output(&self) -> &[StyledLine] {
+        &self.lines[..self.used_lines]
     }
 }
 
@@ -63,8 +208,8 @@ impl Doc {
     /// Prepares and renders this document as styled lines at `width` columns.
     ///
     /// Equivalent to [`Doc::prepare`] followed by
-    /// [`PreparedDoc::render_styled`]; prefer the prepared form when rendering
-    /// the same document repeatedly.
+    /// [`PreparedDoc::render_styled`]. Repeated rendering uses the prepared
+    /// form.
     pub fn render_styled(
         &self,
         width: NonZeroU16,
@@ -72,6 +217,21 @@ impl Doc {
         options: HumanLayoutOptions,
     ) -> Result<Vec<StyledLine>, HumanLayoutError> {
         self.prepare()?.render_styled(width, theme, options)
+    }
+
+    /// Prepares and renders this document through reusable styled storage.
+    ///
+    /// Repeated rendering prepares the document once and calls
+    /// [`PreparedDoc::render_styled_into`].
+    pub fn render_styled_into<'workspace>(
+        &self,
+        width: NonZeroU16,
+        theme: &Theme,
+        options: HumanLayoutOptions,
+        workspace: &'workspace mut StyledRenderWorkspace,
+    ) -> Result<&'workspace [StyledLine], HumanLayoutError> {
+        self.prepare()?
+            .render_styled_into(width, theme, options, workspace)
     }
 }
 
@@ -91,105 +251,81 @@ impl PreparedDoc {
         theme: &Theme,
         options: HumanLayoutOptions,
     ) -> Result<Vec<StyledLine>, HumanLayoutError> {
-        let mut workspace = laidout::RenderWorkspace::growable();
-        let rendered = laidout::render_into(
+        let mut workspace = StyledRenderWorkspace::new();
+        Ok(self
+            .render_styled_into(width, theme, options, &mut workspace)?
+            .to_vec())
+    }
+
+    /// Renders through retained layout and styled-output storage.
+    ///
+    /// Layout and styling semantics match [`PreparedDoc::render_styled`].
+    /// The returned slice borrows `workspace` and remains valid until its next
+    /// mutable use.
+    pub fn render_styled_into<'workspace>(
+        &self,
+        width: NonZeroU16,
+        theme: &Theme,
+        options: HumanLayoutOptions,
+        workspace: &'workspace mut StyledRenderWorkspace,
+    ) -> Result<&'workspace [StyledLine], HumanLayoutError> {
+        workspace.output.reset();
+        let layout = laidout::solve_into(
             self.inner(),
             render_options(NonZeroU32::from(width), options),
-            &mut workspace,
+            &mut workspace.layout,
         )
         .map_err(map_render_error)?;
-        let resolved: Vec<(Range<usize>, &TokenId)> = rendered
-            .resolved_spans()
-            .map(|(span, token)| (span.range.clone(), token))
-            .collect();
-        Ok(build_lines(rendered.text(), &resolved, theme))
+        let mut visitor = StyledVisitor {
+            theme,
+            output: &mut workspace.output,
+        };
+        layout.visit(&mut visitor).map_err(|error| match error {
+            laidout::VisitError::Workspace(error) => map_render_error(error),
+            laidout::VisitError::Visitor(error) => match error {},
+        })?;
+        Ok(workspace.output.output())
     }
 }
 
-fn build_lines(text: &str, spans: &[(Range<usize>, &TokenId)], theme: &Theme) -> Vec<StyledLine> {
-    let mut lines = vec![StyledLine::default()];
-    if text.is_empty() {
-        return lines;
-    }
-
-    let mut boundaries = Vec::with_capacity(spans.len().saturating_mul(2).saturating_add(2));
-    boundaries.push(0);
-    boundaries.push(text.len());
-    for (range, _) in spans {
-        boundaries.push(range.start);
-        boundaries.push(range.end);
-    }
-    boundaries.sort_unstable();
-    boundaries.dedup();
-
-    for pair in boundaries.windows(2) {
-        let segment = pair[0]..pair[1];
-        if segment.is_empty() {
-            continue;
-        }
-        // Covering spans sorted outermost first: properly nested spans order
-        // by (start ascending, end descending); identical ranges keep the
-        // recorded order, which lists outer annotations before inner ones.
-        let mut covering: Vec<(usize, &Range<usize>, &TokenId)> = spans
-            .iter()
-            .enumerate()
-            .filter(|(_, (range, _))| range.start <= segment.start && segment.end <= range.end)
-            .map(|(index, (range, token))| (index, range, *token))
-            .collect();
-        covering.sort_by(|left, right| {
-            left.1
-                .start
-                .cmp(&right.1.start)
-                .then(right.1.end.cmp(&left.1.end))
-                .then(left.0.cmp(&right.0))
-        });
-        let style = theme.resolve_stack(covering.iter().map(|(_, _, token)| *token));
-        let token = covering
-            .last()
-            .map_or(tokens::TEXT, |(_, _, token)| (*token).clone());
-
-        let mut remainder = &text[segment];
-        loop {
-            match remainder.split_once('\n') {
-                Some((piece, rest)) => {
-                    push_run(
-                        lines.last_mut().expect("line list is never empty"),
-                        piece,
-                        &token,
-                        style,
-                    );
-                    lines.push(StyledLine::default());
-                    remainder = rest;
-                }
-                None => {
-                    push_run(
-                        lines.last_mut().expect("line list is never empty"),
-                        remainder,
-                        &token,
-                        style,
-                    );
-                    break;
-                }
-            }
-        }
-    }
-    lines
+struct StyledVisitor<'a> {
+    theme: &'a Theme,
+    output: &'a mut StyledOutputWorkspace,
 }
 
-fn push_run(line: &mut StyledLine, text: &str, token: &TokenId, style: TokenStyle) {
-    if text.is_empty() {
-        return;
+impl laidout::LayoutVisitor<TokenId> for StyledVisitor<'_> {
+    type Error = Infallible;
+
+    fn text(
+        &mut self,
+        text: &str,
+        annotations: laidout::ActiveAnnotations<'_, TokenId>,
+    ) -> Result<(), Self::Error> {
+        let style = self
+            .theme
+            .resolve_stack(annotations.iter().map(|(_, token)| token));
+        if let Some((_, token)) = annotations.innermost() {
+            self.output.push_text(text, token, style);
+        } else {
+            self.output.push_text(text, &tokens::TEXT, style);
+        }
+        Ok(())
     }
-    if let Some(last) = line.runs.last_mut()
-        && last.token == *token
-        && last.style == style
-    {
-        last.text.push_str(text);
-        return;
+
+    fn newline(
+        &mut self,
+        indent: u32,
+        annotations: laidout::ActiveAnnotations<'_, TokenId>,
+    ) -> Result<(), Self::Error> {
+        let style = self
+            .theme
+            .resolve_stack(annotations.iter().map(|(_, token)| token));
+        self.output.push_line();
+        if let Some((_, token)) = annotations.innermost() {
+            self.output.push_indent(indent, token, style);
+        } else {
+            self.output.push_indent(indent, &tokens::TEXT, style);
+        }
+        Ok(())
     }
-    line.runs.push(StyledRun {
-        text: text.to_owned(),
-        token: token.clone(),
-        style,
-    });
 }

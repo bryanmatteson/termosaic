@@ -8,9 +8,9 @@ use std::sync::Barrier;
 use termosaic::{
     Alignment, AnsiColor, Cell, Color, ColorChoice, ColorDepth, Console, ConsoleError,
     ConsoleOptions, DestinationOptions, Doc, FixedColumn, FixedTable, FixedTableOptions, HumanText,
-    MachineOutputError, MachineText, OutputClass, Overflow, Span, Stream, TableError,
-    TerminalCapabilities, TextLayout, Theme, ThemeCatalog, ThemeCatalogError, ThemeError,
-    ThemeName, TokenId, TokenIdError, TokenStyle, tokens,
+    MachineOutputError, MachineText, OutputClass, Overflow, Span, StdioDestinationOptions,
+    StdioOptions, Stream, TableError, TerminalCapabilities, TextLayout, Theme, ThemeCatalog,
+    ThemeCatalogError, ThemeError, ThemeName, TokenId, TokenIdError, TokenStyle, tokens,
 };
 
 #[test]
@@ -93,6 +93,50 @@ impl Write for Capture {
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
+}
+
+#[test]
+fn explicit_console_presets_cover_stdio_and_injected_writer_onboarding() {
+    let theme = Theme::builder("presets").build().expect("theme builds");
+    let stdio = StdioOptions::human(theme.clone());
+    assert_eq!(stdio.stdout, StdioDestinationOptions::human());
+    assert_eq!(stdio.stderr, StdioDestinationOptions::human());
+    assert_eq!(
+        StdioDestinationOptions::machine_text(),
+        StdioDestinationOptions::new(OutputClass::MachineText, ColorChoice::Never)
+    );
+    assert_eq!(
+        StdioDestinationOptions::opaque_bytes(),
+        StdioDestinationOptions::new(OutputClass::OpaqueBytes, ColorChoice::Never)
+    );
+    assert_eq!(
+        StdioDestinationOptions::human().with_color(ColorChoice::Always),
+        StdioDestinationOptions::new(OutputClass::Human, ColorChoice::Always)
+    );
+
+    let terminal = TerminalCapabilities::non_terminal();
+    assert!(!terminal.is_terminal);
+    assert_eq!(terminal.width, None);
+    assert!(!terminal.interactive_cursor);
+    let destination = DestinationOptions::non_terminal(OutputClass::Human);
+    assert_eq!(
+        destination,
+        DestinationOptions::new(OutputClass::Human, ColorChoice::Never, terminal)
+    );
+
+    let capture = Capture::default();
+    let console = Console::with_writers(
+        capture.clone(),
+        io::sink(),
+        ConsoleOptions::non_terminal(OutputClass::Human, OutputClass::Human, theme),
+    )
+    .expect("non-terminal console");
+    console
+        .human(Stream::Stdout)
+        .expect("human writer")
+        .line(&[Span::new(tokens::STATUS_SUCCESS, "ready")])
+        .expect("write preset console");
+    assert_eq!(capture.text(), "ready\n");
 }
 
 #[cfg(feature = "adaptive-tables")]
