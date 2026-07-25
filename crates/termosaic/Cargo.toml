@@ -20,6 +20,7 @@ json = ["serde", "dep:serde_json"]
 progress = ["dep:indicatif"]
 adaptive-tables = ["dep:comfy-table"]
 background-probe = ["dep:libc"]
+laidout-research = ["laidout/research"]
 
 [dependencies]
 comfy-table = { version = "7", default-features = false, features = ["_integration_test"], optional = true }

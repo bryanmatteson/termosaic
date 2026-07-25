@@ -1,0 +1,115 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify-and-release:
+    name: Verify published release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy,rustfmt
+          targets: i686-unknown-linux-gnu
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install proof dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes z3
+
+      - name: Validate coordinated release versions
+        id: versions
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          tag_version="${GITHUB_REF_NAME#v}"
+          metadata="$(cargo metadata --format-version 1 --no-deps)"
+          package_version() {
+            jq -r --arg package "$1" \
+              '.packages[] | select(.name == $package) | .version' \
+              <<<"$metadata"
+          }
+
+          termosaic_version="$(package_version termosaic)"
+          if [[ "$GITHUB_REF_NAME" != "v$termosaic_version" ]]; then
+            echo "tag $GITHUB_REF_NAME does not match termosaic $termosaic_version" >&2
+            exit 1
+          fi
+
+          for package in laidout termosaic termosaic-ratatui termosaic-tree-sitter; do
+            version="$(package_version "$package")"
+            if [[ -z "$version" || "$version" == "null" ]]; then
+              echo "workspace package $package has no version" >&2
+              exit 1
+            fi
+            printf '%s=%s\n' "$package" "$version"
+          done
+
+          {
+            echo "termosaic=$termosaic_version"
+            echo "laidout=$(package_version laidout)"
+            echo "ratatui=$(package_version termosaic-ratatui)"
+            echo "tree_sitter=$(package_version termosaic-tree-sitter)"
+            echo "tag_version=$tag_version"
+          } >>"$GITHUB_OUTPUT"
+
+      - name: Verify workspace
+        run: ./scripts/verify.sh
+
+      - name: Confirm crates.io publication
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          packages=(
+            "laidout@${{ steps.versions.outputs.laidout }}"
+            "termosaic@${{ steps.versions.outputs.termosaic }}"
+            "termosaic-ratatui@${{ steps.versions.outputs.ratatui }}"
+            "termosaic-tree-sitter@${{ steps.versions.outputs.tree_sitter }}"
+          )
+
+          for package in "${packages[@]}"; do
+            found=false
+            for _ in {1..20}; do
+              if cargo info "$package" >/dev/null 2>&1; then
+                found=true
+                break
+              fi
+              sleep 15
+            done
+            if [[ "$found" != true ]]; then
+              echo "$package is not available from crates.io" >&2
+              exit 1
+            fi
+          done
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            echo "GitHub release $GITHUB_REF_NAME already exists"
+          else
+            gh release create "$GITHUB_REF_NAME" \
+              --verify-tag \
+              --title "Termosaic ${{ steps.versions.outputs.tag_version }}" \
+              --generate-notes
+          fi

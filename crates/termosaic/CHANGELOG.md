@@ -20,6 +20,11 @@ All notable changes to Termosaic are documented here.
   detection used by `Console::stdio` to widget and cell-grid renderers.
 - `ResolvedColor` and `Color::resolve`, the single backend-neutral color-depth
   conversion used by ANSI and Ratatui renderers.
+- The complete Laidout layout engine is re-exported as `termosaic::laidout`.
+  Consumers can use its generic documents, renderers, workspaces, tables,
+  ingestion helpers, prelude, and feature-gated research APIs through the
+  preserved Laidout namespace. Termosaic's `laidout-research` feature enables
+  Laidout's `research` feature.
 
 ### Changed
 

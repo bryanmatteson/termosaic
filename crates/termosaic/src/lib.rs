@@ -3,6 +3,7 @@
 //! `termosaic` owns presentation policy and output safety. Applications provide
 //! semantic tokens and explicit destination capabilities; the crate never installs
 //! process-global color, theme, progress, stdout, or stderr state.
+//! The complete Laidout layout kernel is available through [`laidout`].
 
 pub mod attr;
 pub mod background;
@@ -20,6 +21,13 @@ mod token;
 
 #[cfg(feature = "progress")]
 mod progress;
+
+/// The complete Laidout prepared-document layout engine.
+///
+/// This crate re-export preserves Laidout's namespace and exposes all of its
+/// public modules, types, functions, and feature-gated APIs without flattening
+/// names that Termosaic also defines.
+pub use laidout;
 
 pub use attr::{AttrSet, AttrValue, StyleAttr, StyleAttrError};
 pub use background::Background;

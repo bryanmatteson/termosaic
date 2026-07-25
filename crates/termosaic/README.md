@@ -24,6 +24,32 @@ The core library, including human and machine-text writers, opaque bytes,
 semantic tokens, themes, document layout, and fixed tables, builds with default
 features disabled. Termosaic 0.3 supports Rust 1.88 and newer.
 
+## Laidout layout engine
+
+Termosaic re-exports the complete Laidout crate as `termosaic::laidout`.
+Applications can use Termosaic's semantic `Doc` and prepared rendering APIs,
+drop to Laidout's generic annotation and allocation-control surfaces, or use
+both without declaring Laidout separately:
+
+```rust
+use std::num::NonZeroU32;
+
+use termosaic::laidout::{Doc, RenderOptions, render};
+
+let doc = Doc::<()>::group(Doc::concat([
+    Doc::text("release"),
+    Doc::line(),
+    Doc::text("ready"),
+]));
+let options = RenderOptions::new(NonZeroU32::new(80).unwrap());
+let output = render(&doc, options)?;
+assert_eq!(output.text(), "release ready");
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+Enable Termosaic's `laidout-research` feature to expose Laidout's optional
+`research` module through the same namespace.
+
 ## Example
 
 ```rust

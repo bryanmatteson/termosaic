@@ -234,7 +234,7 @@ fn oracle_rgb(red: u8, green: u8, blue: u8, depth: ColorDepth, mask: u8) -> Vec<
 }
 
 #[test]
-fn public_writer_traits_and_backend_opacity_are_preserved() {
+fn public_writer_traits_and_document_debug_opacity_are_preserved() {
     assert_impl_all!(Console: Send, Sync);
     assert_impl_all!(HumanWriter: Send, Sync);
     assert_impl_all!(MachineTextWriter: Send, Sync);

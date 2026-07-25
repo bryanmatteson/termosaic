@@ -1,14 +1,14 @@
 [workspace]
-members = [
-    "crates/laidout",
-    "crates/termosaic",
-    "crates/termosaic-ratatui",
-    "crates/termosaic-tree-sitter",
-]
-resolver = "3"
+    members  = ["crates/laidout", "crates/termosaic", "crates/termosaic-ratatui", "crates/termosaic-tree-sitter"]
+    resolver = "3"
 
 [workspace.package]
-authors = ["Bryan Matteson <7145232+bryanmatteson@users.noreply.github.com>"]
-license = "MIT"
-repository = "https://github.com/bryanmatteson/termosaic"
-homepage = "https://github.com/bryanmatteson/termosaic"
+    authors       = ["Bryan Matteson <7145232+bryanmatteson@users.noreply.github.com>"]
+    description   = "Semantic, structured output for human, machine-text, and opaque-byte destinations"
+    documentation = "https://docs.rs/termosaic"
+    edition       = "2024"
+    homepage      = "https://github.com/bryanmatteson/termosaic"
+    license       = "MIT"
+    repository    = "https://github.com/bryanmatteson/termosaic"
+    rust-version  = "1.88"
+    version       = "0.3.0"

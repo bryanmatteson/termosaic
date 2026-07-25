@@ -1,7 +1,18 @@
 # Migrating to Termosaic 0.3
 
-Termosaic 0.3 adds background colors and backend-owned style attributes without
-exposing backend types through Termosaic's public API.
+Termosaic 0.3 adds background colors, backend-owned style attributes, and a
+public re-export of its Laidout layout engine.
+
+The complete Laidout crate is available under `termosaic::laidout`. This
+preserves Laidout's namespace and exposes its generic documents, preparation,
+rendering, allocation-control, table, text-ingestion, prelude, and
+feature-gated research surfaces. Applications that already depend on Termosaic
+do not need a separate Laidout dependency declaration. Enable Termosaic's
+`laidout-research` feature when the Laidout `research` module is required.
+
+Termosaic's own `Doc`, `PreparedDoc`, and rendering APIs remain the semantic
+console layer. Use `termosaic::laidout` when the application needs the generic
+layout kernel directly.
 
 `TokenStyle` is now `Clone` rather than `Copy`. Code that reuses a style after
 passing it by value must clone it explicitly. Attribute sets use compact shared

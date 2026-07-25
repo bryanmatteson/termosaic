@@ -28,6 +28,7 @@ fn package_and_feature_contract_is_exact() {
         ("progress", BTreeSet::from(["dep:indicatif"])),
         ("adaptive-tables", BTreeSet::from(["dep:comfy-table"])),
         ("background-probe", BTreeSet::from(["dep:libc"])),
+        ("laidout-research", BTreeSet::from(["laidout/research"])),
     ]);
     let features = manifest["features"].as_table().expect("features table");
     assert_eq!(
@@ -192,7 +193,7 @@ fn benchmark_transition_parser_is_document_aware() {
 }
 
 #[test]
-fn public_api_does_not_leak_private_backends() {
+fn public_api_exposes_only_the_declared_dependency_surface() {
     let mut offenses = Vec::new();
     for path in rust_sources(Path::new("src")) {
         let source = fs::read_to_string(&path).expect("read source");
@@ -200,6 +201,27 @@ fn public_api_does_not_leak_private_backends() {
         collect_public_backend_leaks(&path, &syntax.items, &mut offenses);
     }
     assert!(offenses.is_empty(), "{}", offenses.join("\n"));
+}
+
+#[test]
+fn laidout_is_a_complete_namespaced_crate_reexport() {
+    let doc: termosaic::laidout::Doc<()> =
+        termosaic::laidout::Doc::group(termosaic::laidout::Doc::concat([
+            termosaic::laidout::Doc::text("release"),
+            termosaic::laidout::Doc::line(),
+            termosaic::laidout::Doc::text("ready"),
+        ]));
+    let direct: laidout::Doc<()> = doc;
+    let options =
+        termosaic::laidout::RenderOptions::new(std::num::NonZeroU32::new(80).expect("nonzero"));
+    let rendered = termosaic::laidout::render(&direct, options).expect("render through re-export");
+    assert_eq!(rendered.text(), "release ready");
+
+    let _: termosaic::laidout::prelude::Doc<()> = direct;
+
+    #[cfg(feature = "laidout-research")]
+    let _: std::rc::Rc<termosaic::laidout::research::Out> =
+        termosaic::laidout::research::out_empty();
 }
 
 #[test]
@@ -376,13 +398,7 @@ fn is_public(visibility: &Visibility) -> bool {
 
 fn check_backend_debug(path: &Path, value: &impl std::fmt::Debug, offenses: &mut Vec<String>) {
     let rendered = format!("{value:?}");
-    for backend in [
-        "console",
-        "indicatif",
-        "comfy_table",
-        "serde_json",
-        "laidout",
-    ] {
+    for backend in ["console", "indicatif", "comfy_table", "serde_json"] {
         if rendered.contains(&format!("Ident({backend})")) {
             offenses.push(format!(
                 "{}: public signature names private backend `{backend}`",
