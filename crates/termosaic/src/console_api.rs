@@ -611,7 +611,7 @@ pub enum HumanRenderError {
 
 #[derive(Clone, Copy)]
 struct ActiveAnsiRun {
-    annotation: laidout::AnnotationId,
+    style: TokenStyle,
     reset_count: u8,
 }
 
@@ -887,7 +887,6 @@ impl<'a> HumanRenderAttempt<'a> {
 
     fn text(
         &mut self,
-        annotation: laidout::AnnotationId,
         style: TokenStyle,
         text: &str,
         depth: ColorDepth,
@@ -901,17 +900,14 @@ impl<'a> HumanRenderAttempt<'a> {
             self.append_spaces(indent)?;
             *self.deferred_indent = None;
         }
-        if self
-            .active_run
-            .is_some_and(|active| active.annotation != annotation)
-        {
+        if self.active_run.is_some_and(|active| active.style != style) {
             self.close_run()?;
         }
         if self.active_run.is_none() {
             let encoding = style_encoding_for_style(style, depth, color_enabled, stream);
             self.append(encoding.prefix())?;
             *self.active_run = Some(ActiveAnsiRun {
-                annotation,
+                style,
                 reset_count: encoding.reset_count(),
             });
         }
@@ -1033,18 +1029,12 @@ impl laidout::LayoutVisitor<TokenId> for AnsiVisitor<'_, '_> {
         if !self.color_enabled {
             return self.attempt.plain_text(text);
         }
-        let (annotation, token) = annotations
+        let (_, token) = annotations
             .innermost()
             .expect("Termosaic preparation installs a default token annotation");
         let style = self.theme.resolve(token);
-        self.attempt.text(
-            annotation,
-            style,
-            text,
-            self.depth,
-            self.color_enabled,
-            self.stream,
-        )
+        self.attempt
+            .text(style, text, self.depth, self.color_enabled, self.stream)
     }
 
     fn newline(
@@ -1057,26 +1047,18 @@ impl laidout::LayoutVisitor<TokenId> for AnsiVisitor<'_, '_> {
 }
 
 fn to_laidout_capacity(capacity: HumanRenderCapacity) -> laidout::RenderCapacity {
-    laidout::RenderCapacity {
-        fast: laidout::FastSolveCapacity {
-            work_items: capacity.fast.work_items,
-        },
-        exact: laidout::ExactSolveCapacity {
-            memo_entries: capacity.exact.memo_entries,
-            retained_candidates: capacity.exact.retained_candidates,
-            frontier_scratch: capacity.exact.frontier_scratch,
-            work_items: capacity.exact.work_items,
-        },
-        plan_nodes: capacity.plan_nodes,
-        visit: laidout::VisitCapacity {
-            work_items: capacity.visit.work_items,
-            annotation_depth: capacity.visit.annotation_depth,
-        },
-        materialize: laidout::MaterializeCapacity {
-            output_bytes: 0,
-            spans: 0,
-        },
-    }
+    laidout::RenderCapacity::new(
+        laidout::FastSolveCapacity::new(capacity.fast.work_items),
+        laidout::ExactSolveCapacity::new(
+            capacity.exact.memo_entries,
+            capacity.exact.retained_candidates,
+            capacity.exact.frontier_scratch,
+            capacity.exact.work_items,
+        ),
+        capacity.plan_nodes,
+        laidout::VisitCapacity::new(capacity.visit.work_items, capacity.visit.annotation_depth),
+        laidout::MaterializeCapacity::new(0, 0),
+    )
 }
 
 fn from_laidout_capacity(
@@ -1116,6 +1098,7 @@ fn map_workspace_resource(resource: laidout::WorkspaceResource) -> HumanWorkspac
         laidout::WorkspaceResource::AnnotationDepth => HumanWorkspaceResource::AnnotationDepth,
         laidout::WorkspaceResource::OutputBytes => HumanWorkspaceResource::OutputBytes,
         laidout::WorkspaceResource::Spans => HumanWorkspaceResource::Spans,
+        _ => unreachable!("the exact Laidout 0.3.0 resource vocabulary is pinned"),
     }
 }
 
@@ -1148,6 +1131,7 @@ fn map_reserve_error(error: laidout::ReserveError) -> HumanReserveError {
             requested,
             source,
         },
+        _ => unreachable!("the exact Laidout 0.3.0 reserve-error vocabulary is pinned"),
     }
 }
 
@@ -1197,6 +1181,7 @@ pub(crate) fn map_render_error(error: laidout::RenderError) -> HumanLayoutError 
         },
         laidout::RenderError::CostDomainViolation => HumanLayoutError::CostDomainViolation,
         laidout::RenderError::CostWitnessMismatch => HumanLayoutError::CostWitnessMismatch,
+        _ => unreachable!("the exact Laidout 0.3.0 render-error vocabulary is pinned"),
     }
 }
 

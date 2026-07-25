@@ -53,6 +53,6 @@ compatibility class and has no switch; use `hard_line` to request a break.
 
 ## Dependencies
 
-The current patch release is `0.2.1`. It requires `laidout = "0.2.0"` and pins
+The current patch release is `0.2.2`. It requires `laidout = "0.3.0"` and pins
 its private ANSI oracle to `console = "=0.16.4"`. Existing output-class, theme,
 Unicode, JSON, progress, and table boundaries are unchanged.

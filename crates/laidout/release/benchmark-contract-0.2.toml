@@ -1,7 +1,0 @@
-schema_version = 1
-package = "laidout"
-release = "0.2.0"
-benchmark_schema = 1
-pinned_baseline = "6a3428f2c26c9014515b13f267c3c6106cde2ab6"
-baseline_adapter = "laidout-0.1-baseline"
-candidate_adapter = "prepared-kernel"

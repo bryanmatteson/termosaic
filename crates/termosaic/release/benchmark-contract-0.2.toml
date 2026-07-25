@@ -1,6 +1,6 @@
 schema_version = 1
 package = "termosaic"
-release = "0.2.1"
+release = "0.2.2"
 benchmark_schema = 1
 pinned_baseline = "ad6efdf944adc19a1a883e15a1404b9259aeed72"
 baseline_adapter = "termosaic-0.1-baseline"

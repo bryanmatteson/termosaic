@@ -14,7 +14,7 @@ fn package_and_feature_contract_is_exact() {
     let manifest = read_toml(Path::new("Cargo.toml"));
     let package = manifest["package"].as_table().expect("package table");
     assert_eq!(package["name"].as_str(), Some("termosaic"));
-    assert_eq!(package["version"].as_str(), Some("0.2.1"));
+    assert_eq!(package["version"].as_str(), Some("0.2.2"));
     assert_eq!(package["rust-version"].as_str(), Some("1.88"));
     assert_eq!(
         package["repository"].as_str(),
@@ -76,7 +76,7 @@ fn package_and_feature_contract_is_exact() {
     let laidout = dependencies["laidout"]
         .as_table()
         .expect("laidout dependency");
-    assert_eq!(laidout["version"].as_str(), Some("0.2.0"));
+    assert_eq!(laidout["version"].as_str(), Some("=0.3.0"));
     assert_eq!(laidout["path"].as_str(), Some("../laidout"));
     assert!(
         manifest["dev-dependencies"]

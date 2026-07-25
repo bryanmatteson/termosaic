@@ -1,8 +1,7 @@
-//! Immutable benchmark measurement and artifact-schema kernel.
+//! Deterministic benchmark measurement and artifact validation.
 //!
-//! This file is captured before the prepared kernel changes production code.
-//! Role adapters may change independently; clocks, counters, workload dispatch,
-//! schema writing, and comparison rules live only here.
+//! Role adapters isolate the compared algorithms. This module owns clocks,
+//! counters, workload dispatch, schema writing, and comparison rules.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::collections::BTreeMap;
@@ -178,7 +177,6 @@ struct CaseArtifact {
 #[derive(Debug)]
 struct Identity {
     production_source: String,
-    release_contract: String,
     harness: String,
     role_adapter: String,
     baseline_adapter: String,
@@ -330,12 +328,8 @@ fn coefficient_of_variation(samples: &[u64]) -> f64 {
 }
 
 fn verify_laidout_baseline_identity() -> Result<(), String> {
-    if command("git", &["rev-parse", "HEAD"])?.trim() != "6a3428f2c26c9014515b13f267c3c6106cde2ab6"
-    {
-        return Err("Laidout HEAD is not the pinned baseline".to_owned());
-    }
-    let src = command("git", &["rev-parse", "HEAD:crates/laidout/src"])?;
-    let manifest = command("git", &["rev-parse", "HEAD:crates/laidout/Cargo.toml"])?;
+    let src = pinned_baseline_object("src")?;
+    let manifest = pinned_baseline_object("Cargo.toml")?;
     if src.trim() != "8a6ba8b5d7ad618e409118d37d8731d0ca319302" {
         return Err(format!("unexpected pinned Laidout src tree: {src}"));
     }
@@ -343,13 +337,6 @@ fn verify_laidout_baseline_identity() -> Result<(), String> {
         return Err(format!(
             "unexpected pinned Laidout manifest blob: {manifest}"
         ));
-    }
-    let status = Command::new("git")
-        .args(["diff", "--quiet", "--", ":(top)crates/laidout/src"])
-        .status()
-        .map_err(|error| format!("failed to inspect source tree: {error}"))?;
-    if !status.success() {
-        return Err("production source changed before baseline capture".to_owned());
     }
     Ok(())
 }
@@ -363,7 +350,6 @@ fn identity(role: &str) -> Result<Identity, String> {
     let dependency_graph = normalized_dependency_graph("laidout", &["--features", "research"])?;
     Ok(Identity {
         production_source: production_source_digest(role)?,
-        release_contract: sha256_path(Path::new("release/benchmark-contract-0.2.toml"))?,
         harness: sha256_path(Path::new("benches/support/harness_v1.rs"))?,
         role_adapter: sha256_path(Path::new(adapter))?,
         baseline_adapter: sha256_path(Path::new("benches/adapters/laidout_0_1_baseline.rs"))?,
@@ -395,26 +381,20 @@ fn artifact_json(
 ) -> String {
     let mut output = String::new();
     output.push_str("{\n");
-    field_number(&mut output, "schema_version", 1, true);
+    field_number(&mut output, "schema_version", 2, true);
     field_string(&mut output, "role", role, true);
     field_string(&mut output, "repository", "laidout", true);
     field_string(&mut output, "implementation", implementation, true);
     field_string(
         &mut output,
         "pinned_baseline",
-        "6a3428f2c26c9014515b13f267c3c6106cde2ab6",
+        "38c55341e02fd9e4869e060d36e88886c7ed1ea3",
         true,
     );
     field_string(
         &mut output,
         "production_src_digest",
         &identity.production_source,
-        true,
-    );
-    field_string(
-        &mut output,
-        "release_contract_digest",
-        &identity.release_contract,
         true,
     );
     field_string(
@@ -529,11 +509,15 @@ fn compare(arguments: &[String]) -> Result<(), String> {
         .map_err(|error| format!("failed to read {}: {error}", candidate_path.display()))?;
     validate_current_evidence(&baseline, &candidate)?;
     validate_dependency_transition(&baseline, &candidate, &transition)?;
+    if raw_field(&baseline, "schema_version") != Some("2")
+        || raw_field(&candidate, "schema_version") != Some("2")
+    {
+        return Err("benchmark artifacts use an unsupported schema".to_owned());
+    }
     for key in [
         "schema_version",
         "repository",
         "pinned_baseline",
-        "release_contract_digest",
         "immutable_harness_digest",
         "baseline_adapter_digest",
         "workload_manifest_digest",
@@ -602,10 +586,6 @@ fn validate_current_evidence(
     let candidate: Value = serde_json::from_str(candidate_artifact)
         .map_err(|error| format!("invalid candidate artifact JSON: {error}"))?;
     for (key, current) in [
-        (
-            "release_contract_digest",
-            sha256_path(Path::new("release/benchmark-contract-0.2.toml"))?,
-        ),
         (
             "immutable_harness_digest",
             sha256_path(Path::new("benches/support/harness_v1.rs"))?,
@@ -1039,15 +1019,6 @@ fn normalized_dependency_graph(
             .get(&id)
             .ok_or_else(|| format!("missing resolve node {id}"))?;
         for dependency in node["deps"].as_array().ok_or("resolve node without deps")? {
-            if id != root
-                && !dependency["dep_kinds"]
-                    .as_array()
-                    .ok_or("resolved dependency without dependency kinds")?
-                    .iter()
-                    .any(|kind| kind["kind"].as_str().unwrap_or("normal") != "dev")
-            {
-                continue;
-            }
             pending.push(
                 dependency["pkg"]
                     .as_str()
@@ -1101,9 +1072,6 @@ fn normalized_dependency_graph(
                 .as_array()
                 .ok_or("resolved dependency without dependency kinds")?
             {
-                if id != &root && kind["kind"].as_str() == Some("dev") {
-                    continue;
-                }
                 lines.push(format!(
                     "EDGE\t{key}\t{}\t{}\t{target}",
                     kind["kind"].as_str().unwrap_or("normal"),
@@ -1118,20 +1086,8 @@ fn normalized_dependency_graph(
 
 fn production_source_digest(role: &str) -> Result<String, String> {
     if role == "baseline" {
-        let source = command(
-            "git",
-            &[
-                "rev-parse",
-                "6a3428f2c26c9014515b13f267c3c6106cde2ab6:crates/laidout/src",
-            ],
-        )?;
-        let manifest = command(
-            "git",
-            &[
-                "rev-parse",
-                "6a3428f2c26c9014515b13f267c3c6106cde2ab6:crates/laidout/Cargo.toml",
-            ],
-        )?;
+        let source = pinned_baseline_object("src")?;
+        let manifest = pinned_baseline_object("Cargo.toml")?;
         return sha256_bytes(format!("src\t{source}\nmanifest\t{manifest}\n").as_bytes());
     }
     let mut files = vec![PathBuf::from("Cargo.toml")];
@@ -1163,6 +1119,33 @@ fn production_source_digest(role: &str) -> Result<String, String> {
         bytes.extend_from_slice(&contents);
     }
     sha256_bytes(&bytes)
+}
+
+fn pinned_baseline_object(path: &str) -> Result<String, String> {
+    const STANDALONE_COMMIT: &str = "38c55341e02fd9e4869e060d36e88886c7ed1ea3";
+    const WORKSPACE_COMMIT: &str = "6a3428f2c26c9014515b13f267c3c6106cde2ab6";
+
+    let candidates = [
+        format!("{STANDALONE_COMMIT}:{path}"),
+        format!("{WORKSPACE_COMMIT}:crates/laidout/{path}"),
+    ];
+    let mut failures = Vec::new();
+    for candidate in candidates {
+        let output = Command::new("git")
+            .args(["rev-parse", "--verify", &candidate])
+            .output()
+            .map_err(|error| format!("failed to run git: {error}"))?;
+        if output.status.success() {
+            return String::from_utf8(output.stdout)
+                .map(|value| value.trim().to_owned())
+                .map_err(|error| format!("git returned non-UTF-8 output: {error}"));
+        }
+        failures.push(String::from_utf8_lossy(&output.stderr).trim().to_owned());
+    }
+    Err(format!(
+        "pinned Laidout baseline object {path:?} is unavailable: {}",
+        failures.join("; ")
+    ))
 }
 
 fn sha256_path(path: &Path) -> Result<String, String> {

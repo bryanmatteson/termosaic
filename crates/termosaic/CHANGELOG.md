@@ -2,6 +2,14 @@
 
 All notable changes to Termosaic are documented here.
 
+## 0.2.2 - 2026-07-25
+
+### Changed
+
+- Updated the private layout backend to Laidout 0.3.0.
+- Adopted Laidout's constructor-based capacity contract while keeping backend
+  types and version evolution behind Termosaic's private integration seam.
+
 ## 0.2.1 - 2026-07-24
 
 ### Added

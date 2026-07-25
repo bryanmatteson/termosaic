@@ -17,9 +17,8 @@ let tagged = laidout::Doc::annotate(MyAnnotation::Label, doc);
 ```
 
 The deprecated free constructors remain short migration adapters. `TagId` is a
-compatibility alias for `u32`. New consumers use an application-owned
-annotation type. N-ary `concat` and `join` are canonical and avoid left-deep
-source trees.
+compatibility alias for `u32`; new consumers use their own annotation type.
+N-ary `concat` and `join` are canonical and avoid left-deep source trees.
 
 ## Prepare once, render repeatedly
 
@@ -36,8 +35,8 @@ be used across another mutable workspace call.
 ## Fast behavior correction
 
 Fast fitting is display-column based and uses prepared summaries. The retired
-synthetic scan budget broke groups containing many zero-width scalars despite
-fitting within the width. At width two, the canonical correction is:
+synthetic scan budget broke groups containing many zero-width scalars even when
+they fit. At width two, the canonical correction is:
 
 ```text
 0.1: "\u{200b}\u{200b}\u{200b}\u{200b}\nx"

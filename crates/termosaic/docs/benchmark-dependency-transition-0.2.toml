@@ -1,11 +1,11 @@
 schema_version = 1
 baseline_version = "0.1.1"
-candidate_version = "0.2.1"
+candidate_version = "0.2.2"
 
 [[direct_change]]
 package = "laidout"
 kind = "add"
-version = "0.2.0"
+version = "0.3.0"
 
 [[direct_change]]
 package = "libc"
