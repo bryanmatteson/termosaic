@@ -77,23 +77,38 @@ jobs:
           set -euo pipefail
 
           packages=(
-            "laidout@${{ steps.versions.outputs.laidout }}"
-            "termosaic@${{ steps.versions.outputs.termosaic }}"
-            "termosaic-ratatui@${{ steps.versions.outputs.ratatui }}"
-            "termosaic-tree-sitter@${{ steps.versions.outputs.tree_sitter }}"
+            "laidout:${{ steps.versions.outputs.laidout }}"
+            "termosaic:${{ steps.versions.outputs.termosaic }}"
+            "termosaic-ratatui:${{ steps.versions.outputs.ratatui }}"
+            "termosaic-tree-sitter:${{ steps.versions.outputs.tree_sitter }}"
           )
 
           for package in "${packages[@]}"; do
+            IFS=: read -r crate version <<<"$package"
             found=false
             for _ in {1..20}; do
-              if cargo info "$package" >/dev/null 2>&1; then
+              response="$(
+                curl \
+                  --fail \
+                  --silent \
+                  --show-error \
+                  --header "User-Agent: termosaic-release-workflow" \
+                  "https://crates.io/api/v1/crates/$crate/$version" \
+                  2>/dev/null ||
+                  true
+              )"
+              if jq -e \
+                --arg version "$version" \
+                '.version.num == $version and .version.yanked == false' \
+                <<<"$response" >/dev/null 2>&1
+              then
                 found=true
                 break
               fi
               sleep 15
             done
             if [[ "$found" != true ]]; then
-              echo "$package is not available from crates.io" >&2
+              echo "$crate $version is not available from crates.io" >&2
               exit 1
             fi
           done
