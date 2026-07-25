@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::layout::render_options;
-use crate::render::{render_text, style_encoding_for_style};
+use crate::render::{AnsiStyle, render_text, style_encoding_for_style};
 use crate::table::FixedTable;
 use crate::{
     Doc, HumanPrepareError, HumanText, MachineText, PreparedDoc, TextSafetyError, Theme, TokenId,
@@ -48,6 +48,44 @@ pub enum ColorDepth {
     Ansi16,
     Ansi256,
     TrueColor,
+}
+
+/// Resolved stdio color policy for consumers that own their renderer.
+///
+/// This is the same environment and terminal-capability decision used by
+/// [`Console::stdio`], exposed for cell-grid and widget backends that need to
+/// select their own color converter.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TerminalColorPolicy {
+    pub enabled: bool,
+    pub depth: ColorDepth,
+}
+
+impl TerminalColorPolicy {
+    /// Resolve stdout color selection from terminal capabilities, `NO_COLOR`,
+    /// `TERM`, `COLORTERM`, and the caller's explicit choice.
+    pub fn detect_stdout(choice: ColorChoice) -> Self {
+        Self::detect(Stream::Stdout, choice)
+    }
+
+    /// Resolve stderr color selection from terminal capabilities, `NO_COLOR`,
+    /// `TERM`, `COLORTERM`, and the caller's explicit choice.
+    pub fn detect_stderr(choice: ColorChoice) -> Self {
+        Self::detect(Stream::Stderr, choice)
+    }
+
+    fn detect(stream: Stream, choice: ColorChoice) -> Self {
+        let terminal = detect_terminal(stream);
+        let options = DestinationOptions {
+            output_class: OutputClass::Human,
+            color: choice,
+            terminal,
+        };
+        Self {
+            enabled: EnvironmentPolicy::Stdio.color_enabled(options),
+            depth: terminal.color_depth,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -611,7 +649,7 @@ pub enum HumanRenderError {
 
 #[derive(Clone, Copy)]
 struct ActiveAnsiRun {
-    style: TokenStyle,
+    style: AnsiStyle,
     reset_count: u8,
 }
 
@@ -900,14 +938,18 @@ impl<'a> HumanRenderAttempt<'a> {
             self.append_spaces(indent)?;
             *self.deferred_indent = None;
         }
-        if self.active_run.is_some_and(|active| active.style != style) {
+        let ansi_style = AnsiStyle::from_style(&style);
+        if self
+            .active_run
+            .is_some_and(|active| active.style != ansi_style)
+        {
             self.close_run()?;
         }
         if self.active_run.is_none() {
-            let encoding = style_encoding_for_style(style, depth, color_enabled, stream);
+            let encoding = style_encoding_for_style(&style, depth, color_enabled, stream);
             self.append(encoding.prefix())?;
             *self.active_run = Some(ActiveAnsiRun {
-                style,
+                style: ansi_style,
                 reset_count: encoding.reset_count(),
             });
         }
@@ -1441,6 +1483,13 @@ mod tests {
 
     #[test]
     fn color_choice_and_stdio_environment_precedence_are_pinned() {
+        let disabled = TerminalColorPolicy::detect_stdout(ColorChoice::Never);
+        assert!(!disabled.enabled);
+        assert!(matches!(
+            disabled.depth,
+            ColorDepth::Ansi16 | ColorDepth::Ansi256 | ColorDepth::TrueColor
+        ));
+
         assert!(
             EnvironmentPolicy::Injected.color_enabled(human_options(ColorChoice::Always, false))
         );

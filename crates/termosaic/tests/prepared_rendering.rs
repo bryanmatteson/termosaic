@@ -4,9 +4,10 @@ use std::sync::{Arc, Mutex};
 
 use static_assertions::assert_impl_all;
 use termosaic::{
-    AnsiColor, Color, ColorChoice, ColorDepth, Console, ConsoleOptions, DestinationOptions, Doc,
-    HumanLayoutError, HumanLayoutOptions, HumanRenderError, HumanWriter, MachineTextWriter,
-    OpaqueWriter, OutputClass, Stream, TerminalCapabilities, Theme, TokenStyle, tokens,
+    AnsiColor, AttrValue, Color, ColorChoice, ColorDepth, Console, ConsoleOptions,
+    DestinationOptions, Doc, HumanLayoutError, HumanLayoutOptions, HumanRenderError, HumanWriter,
+    MachineTextWriter, OpaqueWriter, OutputClass, Stream, StyleAttr, TerminalCapabilities, Theme,
+    TokenStyle, tokens,
 };
 
 const ANSI_COLORS: [AnsiColor; 16] = [
@@ -126,6 +127,7 @@ fn styled_theme() -> Theme {
                 bold: true,
                 dim: false,
                 underline: true,
+                ..TokenStyle::default()
             },
         )
         .unwrap()
@@ -193,7 +195,17 @@ fn oracle_ansi(color: AnsiColor, mask: u8) -> Vec<u8> {
     let style = console::Style::new().fg(color);
     let inner = oracle_attributes(style, mask).apply_to("x").to_string();
     match bright {
-        Some(code) => format!("\x1b[{code}m{inner}\x1b[0m\n").into_bytes(),
+        // `console` has no bright colors, so it is an oracle for the normal
+        // color and the attributes only. The aixterm code is Termosaic's own
+        // contract: it follows the normal fallback it overrides, so that
+        // terminals ignoring 90-97 keep the fallback. That ordering is asserted
+        // directly by the unit tests in `src/render.rs`; here it is applied to
+        // the oracle's output so the rest of the matrix stays independent.
+        Some(code) => {
+            let fallback_end = inner.find('m').expect("leading SGR sequence") + 1;
+            let (fallback, rest) = inner.split_at(fallback_end);
+            format!("{fallback}\x1b[{code}m{rest}\x1b[0m\n").into_bytes()
+        }
         None => format!("{inner}\n").into_bytes(),
     }
 }
@@ -234,6 +246,15 @@ fn public_writer_traits_and_backend_opacity_are_preserved() {
 }
 
 #[test]
+fn backend_owned_attributes_do_not_change_ansi_document_bytes() {
+    let style = TokenStyle::default().with_attr(
+        StyleAttr::from_static("ratatui.reversed"),
+        AttrValue::Flag(true),
+    );
+    assert_eq!(render_style(style, ColorDepth::TrueColor), b"x\n");
+}
+
+#[test]
 fn innermost_token_alone_controls_the_ansi_run() {
     let theme = Theme::builder("innermost-token")
         .rule(
@@ -243,6 +264,7 @@ fn innermost_token_alone_controls_the_ansi_run() {
                 bold: true,
                 dim: false,
                 underline: false,
+                ..TokenStyle::default()
             },
         )
         .unwrap()
@@ -253,6 +275,7 @@ fn innermost_token_alone_controls_the_ansi_run() {
                 bold: false,
                 dim: false,
                 underline: true,
+                ..TokenStyle::default()
             },
         )
         .unwrap()
@@ -291,6 +314,7 @@ fn complete_direct_ansi_style_matrix_matches_console_0_16_4() {
                     bold: mask & 1 != 0,
                     dim: mask & 2 != 0,
                     underline: mask & 4 != 0,
+                    ..TokenStyle::default()
                 };
                 assert_eq!(
                     render_style(style, depth),
@@ -313,6 +337,7 @@ fn complete_direct_ansi_style_matrix_matches_console_0_16_4() {
                     bold: mask & 1 != 0,
                     dim: mask & 2 != 0,
                     underline: mask & 4 != 0,
+                    ..TokenStyle::default()
                 };
                 let expected = match depth {
                     ColorDepth::Ansi16 => oracle_ansi(fallback, mask),
@@ -345,7 +370,7 @@ fn warm_freeze_release_and_regrow_preserve_bytes_for_both_strategies() {
         assert_eq!(writes, 1, "one document has one logical sink handoff");
         assert_eq!(
             first,
-            b"\x1b[96m\x1b[36m\x1b[1m\x1b[4malpha+beta\x1b[0m\x1b[0m\ngamma\n"
+            b"\x1b[36m\x1b[96m\x1b[1m\x1b[4malpha+beta\x1b[0m\x1b[0m\ngamma\n"
         );
 
         writer.release_rendering_capacity();

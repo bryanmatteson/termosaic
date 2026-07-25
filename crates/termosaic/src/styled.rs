@@ -37,8 +37,8 @@ impl StyledRun {
     }
 
     /// Theme style resolved from the fragment's full token stack.
-    pub const fn style(&self) -> TokenStyle {
-        self.style
+    pub fn style(&self) -> TokenStyle {
+        self.style.clone()
     }
 }
 

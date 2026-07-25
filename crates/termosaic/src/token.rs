@@ -112,7 +112,7 @@ pub enum TokenIdError {
     TrailingHyphen { byte_offset: usize },
 }
 
-fn validate_token(value: &str) -> Result<(), TokenIdError> {
+pub(crate) fn validate_token(value: &str) -> Result<(), TokenIdError> {
     if value.is_empty() {
         return Err(TokenIdError::Empty);
     }
@@ -171,7 +171,7 @@ fn validate_token(value: &str) -> Result<(), TokenIdError> {
     Ok(())
 }
 
-const fn valid_static_token(value: &str) -> bool {
+pub(crate) const fn valid_static_token(value: &str) -> bool {
     let bytes = value.as_bytes();
     if bytes.is_empty() || bytes.len() > 255 {
         return false;

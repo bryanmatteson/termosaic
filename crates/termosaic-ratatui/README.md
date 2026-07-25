@@ -41,14 +41,16 @@ width-independent. Resizable hosts prepare the document once, retain a
 frame. The renderer reuses layout and styled buffers and paints runs directly,
 without intermediate Ratatui `Text` or `Line` vectors.
 
-The lower-level `to_style`, `to_color`, `to_line`, and `to_text` functions serve
-hosts that own layout or painting. `StyleConverter` and
+The lower-level `to_style`, `to_color`, `to_color_at_depth`, `to_line`, and
+`to_text` functions serve hosts that own layout or painting. `StyleConverter` and
 `RatatuiRenderer::with_converter` define application color quantization and
 palette substitution.
 
 RGB colors convert to `ratatui` RGB values directly; the ANSI fallback carried
 by Termosaic colors is not consulted because color-depth policy belongs to the
-ratatui backend.
+ratatui backend. Hosts with a detected `ColorDepth` can use
+`to_color_at_depth` to preserve RGB, select the nearest xterm-256 color, or use
+the declared ANSI fallback.
 
 ## Dependency compatibility
 
@@ -60,3 +62,32 @@ compatible with this adapter.
 ## License
 
 MIT
+
+## Backgrounds and host attributes
+
+Termosaic backgrounds convert to ratatui backgrounds. Backend-owned attributes
+are ignored by default; implement `StyleConverter::attrs` to act on a vocabulary
+your host mints:
+
+```rust
+use ratatui_core::style::{Modifier, Style};
+use termosaic::{AttrSet, AttrValue, Color, StyleAttr};
+use termosaic_ratatui::StyleConverter;
+
+const REVERSED: StyleAttr = StyleAttr::from_static("ratatui.reversed");
+
+struct HostConverter;
+
+impl StyleConverter for HostConverter {
+    fn color(&self, color: Color) -> ratatui_core::style::Color {
+        termosaic_ratatui::to_color(color)
+    }
+
+    fn attrs(&self, attrs: AttrSet, style: Style) -> Style {
+        match attrs.get(REVERSED).and_then(AttrValue::as_flag) {
+            Some(true) => style.add_modifier(Modifier::REVERSED),
+            _ => style,
+        }
+    }
+}
+```

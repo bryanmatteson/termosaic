@@ -196,9 +196,18 @@ fn capture<A: BenchmarkAdapter>(adapter: &A, arguments: &[String]) -> Result<(),
 }
 
 fn measure<A: BenchmarkAdapter>(adapter: &A, workload: Workload) -> Result<Value, String> {
+    // Warm the exact case immediately before measuring its retained state.
+    // A process-wide pass initializes shared state, but allocator reuse can
+    // otherwise make one case inherit a different preparation history.
+    let mut warm = adapter.prepare(workload)?;
+    black_box(adapter.run(&mut warm)?.fingerprint);
+    drop(warm);
     let live_before_prepare = u64::try_from(LIVE_BYTES.load(Ordering::Relaxed)).unwrap_or(u64::MAX);
     let mut prepared = adapter.prepare(workload)?;
     black_box(adapter.run(&mut prepared)?.fingerprint);
+    let prepared_live = u64::try_from(LIVE_BYTES.load(Ordering::Relaxed))
+        .unwrap_or(u64::MAX)
+        .saturating_sub(live_before_prepare);
     let public_retained_capacity = adapter.retained_capacity(&prepared);
     let mut best: Option<(Vec<u64>, Vec<Allocations>, u64, f64)> = None;
     for _ in 0..3 {
@@ -258,6 +267,7 @@ fn measure<A: BenchmarkAdapter>(adapter: &A, workload: Workload) -> Result<Value
         values[values.len() / 2]
     };
     let peak_total_live = median_alloc(|value| value.peak_total);
+    let peak_live_delta = median_alloc(|value| value.peak_delta);
     Ok(json!({
         "name": workload.name,
         "width": workload.width,
@@ -269,9 +279,9 @@ fn measure<A: BenchmarkAdapter>(adapter: &A, workload: Workload) -> Result<Value
         "deallocations": median_alloc(|value| value.deallocations),
         "allocated_bytes": median_alloc(|value| value.bytes),
         "retained_before": median_alloc(|value| value.retained),
-        "peak_live_delta": median_alloc(|value| value.peak_delta),
+        "peak_live_delta": peak_live_delta,
         "peak_total_live": peak_total_live,
-        "case_peak_live": peak_total_live.saturating_sub(live_before_prepare),
+        "case_peak_live": prepared_live.saturating_add(peak_live_delta),
         "public_retained_capacity": public_retained_capacity,
         "fingerprint": fingerprint,
         "coefficient_of_variation": cv,
@@ -344,7 +354,7 @@ fn identity(role: &str) -> Result<BTreeMap<&'static str, String>, String> {
         ("production_source", production_source_digest(role)?),
         (
             "release_contract",
-            sha256_path(Path::new("release/benchmark-contract-0.2.toml"))?,
+            sha256_path(Path::new("release/benchmark-contract-0.3.toml"))?,
         ),
         (
             "harness",
@@ -427,6 +437,16 @@ fn compare(arguments: &[String]) -> Result<(), String> {
     }
     let old = cases_by_name(&baseline)?;
     let new = cases_by_name(&candidate)?;
+    let contract_text = fs::read_to_string("release/benchmark-contract-0.3.toml")
+        .map_err(|error| error.to_string())?;
+    let contract: toml::Value =
+        toml::from_str(&contract_text).map_err(|error| error.to_string())?;
+    let median_ns_limit = contract["limits"]["median_ns_ratio"]
+        .as_float()
+        .ok_or("benchmark contract omitted limits.median_ns_ratio")?;
+    let case_peak_live_limit = contract["limits"]["case_peak_live_ratio"]
+        .as_float()
+        .ok_or("benchmark contract omitted limits.case_peak_live_ratio")?;
     if old.keys().collect::<Vec<_>>() != new.keys().collect::<Vec<_>>() {
         return Err("benchmark case-set mismatch".to_owned());
     }
@@ -437,7 +457,7 @@ fn compare(arguments: &[String]) -> Result<(), String> {
             "median_ns",
             new_case["median_ns"].as_u64(),
             old_case["median_ns"].as_u64(),
-            1.15,
+            median_ns_limit,
         )?;
         ratio(
             &name,
@@ -445,9 +465,9 @@ fn compare(arguments: &[String]) -> Result<(), String> {
             new_case["case_peak_live"].as_u64(),
             old_case["case_peak_live"].as_u64(),
             // The prepared kernel deliberately retains bounded workspace to
-            // eliminate all render-time allocations. Keep that trade bounded
-            // against the complete heap owned by the corresponding 0.1 case.
-            1.20,
+            // eliminate all render-time allocations. The contract records the
+            // ceiling against the complete heap owned by the 0.1 case.
+            case_peak_live_limit,
         )?;
     }
     println!("human-document benchmark comparison passed");
@@ -458,7 +478,7 @@ fn validate_current_evidence(baseline: &Value, candidate: &Value) -> Result<(), 
     for (key, current) in [
         (
             "release_contract_digest",
-            sha256_path(Path::new("release/benchmark-contract-0.2.toml"))?,
+            sha256_path(Path::new("release/benchmark-contract-0.3.toml"))?,
         ),
         (
             "immutable_harness_digest",

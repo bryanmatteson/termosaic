@@ -4,6 +4,7 @@
 //! semantic tokens and explicit destination capabilities; the crate never installs
 //! process-global color, theme, progress, stdout, or stderr state.
 
+pub mod attr;
 pub mod background;
 mod components;
 mod console_api;
@@ -20,6 +21,7 @@ mod token;
 #[cfg(feature = "progress")]
 mod progress;
 
+pub use attr::{AttrSet, AttrValue, StyleAttr, StyleAttrError};
 pub use background::Background;
 pub use components::{
     ComponentError, Diagnostic, DiagnosticLevel, List, ListKind, Pair, PairKind, PairLayout,
@@ -30,7 +32,7 @@ pub use console_api::{
     HumanRenderCapacity, HumanRenderError, HumanReserveError, HumanSolveCounter,
     HumanVisitCapacity, HumanWorkspaceResource, HumanWriter, LayoutStrategy, MachineOutputError,
     MachineTextWriter, OpaqueWriter, OutputClass, Span, StdioDestinationOptions, StdioOptions,
-    Stream, TerminalCapabilities,
+    Stream, TerminalCapabilities, TerminalColorPolicy,
 };
 pub use layout::{
     Doc, HumanCostComponent, HumanPrepareError, HumanPreparedResource, PreparedDoc, TextLayout,
@@ -41,8 +43,8 @@ pub use table::{
 };
 pub use text::{HumanText, MachineText, TextSafetyError};
 pub use theme::{
-    AnsiColor, Color, StyleValue, Theme, ThemeBuilder, ThemeCatalog, ThemeCatalogBuilder,
-    ThemeCatalogError, ThemeError, ThemeName, ThemeRule, TokenStyle, themes,
+    AnsiColor, Color, ResolvedColor, StyleValue, Theme, ThemeBuilder, ThemeCatalog,
+    ThemeCatalogBuilder, ThemeCatalogError, ThemeError, ThemeName, ThemeRule, TokenStyle, themes,
 };
 pub use token::{TokenAncestors, TokenId, TokenIdError, tokens};
 

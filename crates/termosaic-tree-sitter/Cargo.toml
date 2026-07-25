@@ -1,6 +1,6 @@
 [package]
 name = "termosaic-tree-sitter"
-version = "0.2.0"
+version = "0.2.1"
 authors = ["Bryan Matteson <7145232+bryanmatteson@users.noreply.github.com>"]
 edition = "2024"
 rust-version = "1.88"
@@ -14,7 +14,7 @@ keywords = ["terminal", "tree-sitter", "syntax-highlighting"]
 categories = ["command-line-interface", "development-tools"]
 
 [dependencies]
-termosaic = { version = "0.2.1", path = "../termosaic", default-features = false }
+termosaic = { version = "0.3.0", path = "../termosaic", default-features = false }
 thiserror = "2"
 tree-sitter = "0.26.11"
 tree-sitter-highlight = "0.26.11"

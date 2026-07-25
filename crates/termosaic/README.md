@@ -22,7 +22,7 @@ classes, so mixed human and machine streams cannot silently contaminate each oth
 
 The core library, including human and machine-text writers, opaque bytes,
 semantic tokens, themes, document layout, and fixed tables, builds with default
-features disabled. Termosaic 0.2 supports Rust 1.88 and newer.
+features disabled. Termosaic 0.3 supports Rust 1.88 and newer.
 
 ## Example
 
@@ -45,6 +45,10 @@ See [`examples/basic.rs`](examples/basic.rs) for a compilable example.
 For injected files, buffers, or test sinks,
 `ConsoleOptions::non_terminal(stdout_class, stderr_class, theme)` supplies
 explicit non-terminal policy without repeating capability fields.
+Widget and cell-grid consumers that own their renderer can call
+`TerminalColorPolicy::detect_stdout(ColorChoice::Auto)` to reuse the same
+`NO_COLOR`, `TERM`, `COLORTERM`, TTY, and color-depth decision as
+`Console::stdio`.
 
 ## Formatters
 
@@ -88,6 +92,39 @@ use termosaic::formatters::ByteSize;
 assert_eq!(ByteSize::bytes(36_828_222_525).to_string(), "34.30 GB");
 assert_eq!(ByteSize::bytes(36_828_222_525).as_u64(), 36_828_222_525);
 ```
+
+## Backgrounds and backend-owned attributes
+
+`TokenStyle` carries the four attributes every terminal backend understands, plus
+a background. Cell-grid hosts signal selection with a fill rather than a text
+color:
+
+```rust
+use termosaic::{AnsiColor, Color, TokenStyle};
+
+const SLATE: Color = Color::Rgb { red: 47, green: 53, blue: 73, fallback: AnsiColor::Blue };
+let selected = TokenStyle::on(Color::Ansi(AnsiColor::White), SLATE);
+assert_eq!(selected.background, Some(SLATE));
+```
+
+Backends need more than Termosaic can enumerate — fill characters, hyperlinks,
+modifiers with no Termosaic equivalent. Style attributes are the seam. The
+vocabulary is open, exactly like `TokenId`; the value domain is closed, so styles
+remain comparable and use compact shared storage:
+
+```rust
+use termosaic::{AttrValue, StyleAttr, TokenStyle};
+
+const REVERSED: StyleAttr = StyleAttr::from_static("ratatui.reversed");
+
+let style = TokenStyle::default().with_attr(REVERSED, AttrValue::Flag(true));
+assert_eq!(style.attrs.get(REVERSED), Some(AttrValue::Flag(true)));
+```
+
+Termosaic's own writers ignore every attribute. An attribute means whatever the
+backend that minted it decides, and no other backend is affected by it. Themes
+resolve attributes alongside colors, so a rule inherits an ancestor's attributes
+and overlays its own. `ThemeRule::clear_attr` removes an inherited attribute.
 
 ## Background-aware themes
 

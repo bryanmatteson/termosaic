@@ -1,4 +1,6 @@
-use crate::{AnsiColor, Color, ColorDepth, Stream, Theme, TokenId, TokenStyle};
+#[cfg(test)]
+use crate::theme::quantize_ansi256;
+use crate::{AnsiColor, Color, ColorDepth, ResolvedColor, Stream, Theme, TokenId, TokenStyle};
 
 const ESC: &[u8] = b"\x1b[";
 const RESET: &[u8] = b"\x1b[0m";
@@ -8,6 +10,27 @@ pub(crate) struct StyleEncoding {
     prefix: [u8; 64],
     prefix_len: u8,
     reset_count: u8,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct AnsiStyle {
+    foreground: Option<Color>,
+    background: Option<Color>,
+    bold: bool,
+    dim: bool,
+    underline: bool,
+}
+
+impl AnsiStyle {
+    pub(crate) const fn from_style(style: &TokenStyle) -> Self {
+        Self {
+            foreground: style.foreground,
+            background: style.background,
+            bold: style.bold,
+            dim: style.dim,
+            underline: style.underline,
+        }
+    }
 }
 
 impl StyleEncoding {
@@ -57,16 +80,17 @@ pub(crate) fn style_encoding(
     _stream: Stream,
 ) -> StyleEncoding {
     let style = theme.resolve(token);
-    style_encoding_for_style(style, depth, color_enabled, _stream)
+    style_encoding_for_style(&style, depth, color_enabled, _stream)
 }
 
 pub(crate) fn style_encoding_for_style(
-    style: TokenStyle,
+    style: &TokenStyle,
     depth: ColorDepth,
     color_enabled: bool,
     _stream: Stream,
 ) -> StyleEncoding {
-    if !color_enabled || style == TokenStyle::default() {
+    let style = AnsiStyle::from_style(style);
+    if !color_enabled || style == AnsiStyle::default() {
         return StyleEncoding {
             prefix: [0; 64],
             prefix_len: 0,
@@ -80,23 +104,10 @@ pub(crate) fn style_encoding_for_style(
         reset_count: 1,
     };
     if let Some(foreground) = style.foreground {
-        match foreground {
-            Color::Ansi(color) => push_ansi_color(&mut encoding, color),
-            Color::Rgb {
-                red,
-                green,
-                blue,
-                fallback,
-            } => match depth {
-                ColorDepth::TrueColor => {
-                    push_color_values(&mut encoding, &[38, 2, red, green, blue])
-                }
-                ColorDepth::Ansi256 => {
-                    push_color_values(&mut encoding, &[38, 5, quantize_ansi256(red, green, blue)])
-                }
-                ColorDepth::Ansi16 => push_ansi_color(&mut encoding, fallback),
-            },
-        }
+        push_color(&mut encoding, foreground, depth, ColorRole::Foreground);
+    }
+    if let Some(background) = style.background {
+        push_color(&mut encoding, background, depth, ColorRole::Background);
     }
     if style.bold {
         push_sequence(&mut encoding, 1);
@@ -110,7 +121,46 @@ pub(crate) fn style_encoding_for_style(
     encoding
 }
 
-fn push_ansi_color(encoding: &mut StyleEncoding, color: AnsiColor) {
+/// Which SGR family a color is written into.
+///
+/// Foreground and background differ only by a constant offset in every SGR
+/// family: 30/90 against 40/100 for the ANSI names, and 38 against 48 for the
+/// indexed and truecolor forms.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum ColorRole {
+    Foreground,
+    Background,
+}
+
+impl ColorRole {
+    const fn ansi_offset(self) -> u8 {
+        match self {
+            Self::Foreground => 0,
+            Self::Background => 10,
+        }
+    }
+
+    const fn selector(self) -> u8 {
+        match self {
+            Self::Foreground => 38,
+            Self::Background => 48,
+        }
+    }
+}
+
+fn push_color(encoding: &mut StyleEncoding, color: Color, depth: ColorDepth, role: ColorRole) {
+    match color.resolve(depth) {
+        ResolvedColor::Ansi(color) => push_ansi_color(encoding, color, role),
+        ResolvedColor::Indexed(index) => {
+            push_color_values(encoding, &[role.selector(), 5, index]);
+        }
+        ResolvedColor::Rgb { red, green, blue } => {
+            push_color_values(encoding, &[role.selector(), 2, red, green, blue]);
+        }
+    }
+}
+
+fn push_ansi_color(encoding: &mut StyleEncoding, color: AnsiColor, role: ColorRole) {
     let (normal, bright) = match color {
         AnsiColor::Black => (30, None),
         AnsiColor::Red => (31, None),
@@ -129,11 +179,19 @@ fn push_ansi_color(encoding: &mut StyleEncoding, color: AnsiColor) {
         AnsiColor::BrightCyan => (36, Some(96)),
         AnsiColor::BrightWhite => (37, Some(97)),
     };
+    let offset = role.ansi_offset();
+    // A bright value is written as the widely supported normal code followed by
+    // the aixterm bright code. SGR is last-wins, so terminals that implement
+    // 90-97 and 100-107 land on the bright color while terminals that ignore
+    // those codes keep the normal one. Writing them the other way round would
+    // let the fallback overwrite the bright color on every terminal.
     if let Some(bright) = bright {
-        push_sequence(encoding, bright);
+        push_sequence(encoding, normal + offset);
+        push_sequence(encoding, bright + offset);
         encoding.reset_count = 2;
+    } else {
+        push_sequence(encoding, normal + offset);
     }
-    push_sequence(encoding, normal);
 }
 
 fn push_color_values(encoding: &mut StyleEncoding, values: &[u8]) {
@@ -171,94 +229,6 @@ fn push_bytes(encoding: &mut StyleEncoding, bytes: &[u8]) {
     let end = start + bytes.len();
     encoding.prefix[start..end].copy_from_slice(bytes);
     encoding.prefix_len = u8::try_from(end).expect("style prefix fits fixed encoder");
-}
-
-/// Deterministically quantize RGB into xterm indices 16 through 255.
-pub(crate) fn quantize_ansi256(red: u8, green: u8, blue: u8) -> u8 {
-    const CUBE: [u8; 6] = [0, 95, 135, 175, 215, 255];
-    let mut best_index = 16u8;
-    let mut best_distance = u64::MAX;
-
-    for (r_index, &candidate_red) in CUBE.iter().enumerate() {
-        for (g_index, &candidate_green) in CUBE.iter().enumerate() {
-            for (b_index, &candidate_blue) in CUBE.iter().enumerate() {
-                let index = 16 + 36 * r_index as u8 + 6 * g_index as u8 + b_index as u8;
-                choose_candidate(
-                    red,
-                    green,
-                    blue,
-                    candidate_red,
-                    candidate_green,
-                    candidate_blue,
-                    index,
-                    &mut best_index,
-                    &mut best_distance,
-                );
-            }
-        }
-    }
-
-    for gray_index in 0u8..=23 {
-        let value = 8 + 10 * gray_index;
-        choose_candidate(
-            red,
-            green,
-            blue,
-            value,
-            value,
-            value,
-            232 + gray_index,
-            &mut best_index,
-            &mut best_distance,
-        );
-    }
-    best_index
-}
-
-#[allow(clippy::too_many_arguments)]
-fn choose_candidate(
-    red: u8,
-    green: u8,
-    blue: u8,
-    candidate_red: u8,
-    candidate_green: u8,
-    candidate_blue: u8,
-    candidate_index: u8,
-    best_index: &mut u8,
-    best_distance: &mut u64,
-) {
-    let distance = red_mean_distance(
-        red,
-        green,
-        blue,
-        candidate_red,
-        candidate_green,
-        candidate_blue,
-    );
-    if distance < *best_distance || (distance == *best_distance && candidate_index < *best_index) {
-        *best_distance = distance;
-        *best_index = candidate_index;
-    }
-}
-
-fn red_mean_distance(
-    red: u8,
-    green: u8,
-    blue: u8,
-    candidate_red: u8,
-    candidate_green: u8,
-    candidate_blue: u8,
-) -> u64 {
-    let red_mean = (u64::from(red) + u64::from(candidate_red)) / 2;
-    let delta_red = i64::from(red) - i64::from(candidate_red);
-    let delta_green = i64::from(green) - i64::from(candidate_green);
-    let delta_blue = i64::from(blue) - i64::from(candidate_blue);
-    let red_squared = delta_red.unsigned_abs().pow(2);
-    let green_squared = delta_green.unsigned_abs().pow(2);
-    let blue_squared = delta_blue.unsigned_abs().pow(2);
-    (((512 + red_mean) * red_squared) >> 8)
-        + 4 * green_squared
-        + (((767 - red_mean) * blue_squared) >> 8)
 }
 
 #[cfg(test)]
@@ -311,12 +281,7 @@ mod tests {
         let theme = Theme::inheriting("ansi-depth-test", &crate::themes::default())
             .rule(
                 token.clone(),
-                TokenStyle {
-                    foreground: Some(Color::Ansi(AnsiColor::BrightCyan)),
-                    bold: true,
-                    dim: false,
-                    underline: false,
-                },
+                TokenStyle::bold(Color::Ansi(AnsiColor::BrightCyan)),
             )
             .and_then(crate::ThemeBuilder::build)
             .expect("valid test theme");
@@ -364,5 +329,144 @@ mod tests {
             })
             .min()
             .map_or(16, |(_, index)| index)
+    }
+
+    fn encode(style: TokenStyle, depth: ColorDepth) -> String {
+        let encoding = style_encoding_for_style(&style, depth, true, Stream::Stdout);
+        String::from_utf8(encoding.prefix().to_vec()).expect("ANSI prefix is UTF-8")
+    }
+
+    const SLATE: Color = Color::Rgb {
+        red: 47,
+        green: 53,
+        blue: 73,
+        fallback: AnsiColor::Blue,
+    };
+
+    #[test]
+    fn background_uses_the_48_selector_at_every_depth() {
+        assert_eq!(
+            encode(TokenStyle::background(SLATE), ColorDepth::TrueColor),
+            "\u{1b}[48;2;47;53;73m"
+        );
+        assert_eq!(
+            encode(TokenStyle::background(SLATE), ColorDepth::Ansi256),
+            format!("\u{1b}[48;5;{}m", quantize_ansi256(47, 53, 73))
+        );
+        assert_eq!(
+            encode(TokenStyle::background(SLATE), ColorDepth::Ansi16),
+            "\u{1b}[44m",
+            "Ansi16 falls back to the color's declared ANSI background"
+        );
+    }
+
+    #[test]
+    fn foreground_and_background_encode_independently() {
+        let style = TokenStyle::on(Color::Ansi(AnsiColor::White), SLATE);
+        assert_eq!(
+            encode(style, ColorDepth::TrueColor),
+            "\u{1b}[37m\u{1b}[48;2;47;53;73m"
+        );
+    }
+
+    #[test]
+    fn a_style_with_both_colors_and_every_attribute_fits_the_fixed_prefix() {
+        let style = TokenStyle {
+            foreground: Some(SLATE),
+            background: Some(SLATE),
+            bold: true,
+            dim: true,
+            underline: true,
+            ..TokenStyle::default()
+        };
+        let encoding =
+            style_encoding_for_style(&style, ColorDepth::TrueColor, true, Stream::Stdout);
+        assert!(
+            usize::from(encoding.prefix_len) <= 64,
+            "the widest style must fit the fixed encoder buffer, got {}",
+            encoding.prefix_len
+        );
+    }
+
+    #[test]
+    fn attributes_alone_produce_no_escape_bytes() {
+        let style = TokenStyle::default().with_attr(
+            crate::StyleAttr::from_static("grid.fill"),
+            crate::AttrValue::Number(1),
+        );
+        assert_eq!(
+            encode(style, ColorDepth::TrueColor),
+            "",
+            "Termosaic's writers never interpret backend-owned attributes"
+        );
+    }
+
+    #[test]
+    fn bright_ansi_colors_win_over_their_normal_fallback() {
+        // Last-wins: the bright code must be written after the normal one, or
+        // the fallback silently overwrites it and Bright* renders as non-bright.
+        assert_eq!(
+            encode(
+                TokenStyle::foreground(Color::Ansi(AnsiColor::BrightBlue)),
+                ColorDepth::Ansi16
+            ),
+            "\u{1b}[34m\u{1b}[94m"
+        );
+        assert_eq!(
+            encode(
+                TokenStyle::background(Color::Ansi(AnsiColor::BrightBlue)),
+                ColorDepth::Ansi16
+            ),
+            "\u{1b}[44m\u{1b}[104m"
+        );
+    }
+
+    #[test]
+    fn non_bright_ansi_colors_emit_a_single_sequence() {
+        assert_eq!(
+            encode(
+                TokenStyle::foreground(Color::Ansi(AnsiColor::Blue)),
+                ColorDepth::Ansi16
+            ),
+            "\u{1b}[34m"
+        );
+        assert_eq!(
+            encode(
+                TokenStyle::background(Color::Ansi(AnsiColor::Blue)),
+                ColorDepth::Ansi16
+            ),
+            "\u{1b}[44m"
+        );
+    }
+
+    #[test]
+    fn every_bright_value_pairs_with_its_own_normal_code() {
+        for (bright, normal) in [
+            (AnsiColor::BrightBlack, AnsiColor::Black),
+            (AnsiColor::BrightRed, AnsiColor::Red),
+            (AnsiColor::BrightGreen, AnsiColor::Green),
+            (AnsiColor::BrightYellow, AnsiColor::Yellow),
+            (AnsiColor::BrightBlue, AnsiColor::Blue),
+            (AnsiColor::BrightMagenta, AnsiColor::Magenta),
+            (AnsiColor::BrightCyan, AnsiColor::Cyan),
+            (AnsiColor::BrightWhite, AnsiColor::White),
+        ] {
+            let bright_encoding = encode(
+                TokenStyle::foreground(Color::Ansi(bright)),
+                ColorDepth::Ansi16,
+            );
+            let normal_encoding = encode(
+                TokenStyle::foreground(Color::Ansi(normal)),
+                ColorDepth::Ansi16,
+            );
+            assert!(
+                bright_encoding.starts_with(&normal_encoding),
+                "{bright:?} must lead with the {normal:?} fallback, got {bright_encoding:?}"
+            );
+            assert!(
+                bright_encoding.len() > normal_encoding.len(),
+                "{bright:?} must add the aixterm code after its fallback"
+            );
+        }
     }
 }

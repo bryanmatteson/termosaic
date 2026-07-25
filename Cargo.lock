@@ -683,7 +683,7 @@ dependencies = [
 
 [[package]]
 name = "termosaic"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "comfy-table",
  "console",
@@ -705,7 +705,7 @@ dependencies = [
 
 [[package]]
 name = "termosaic-ratatui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ratatui-core",
  "termosaic",
@@ -713,7 +713,7 @@ dependencies = [
 
 [[package]]
 name = "termosaic-tree-sitter"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "termosaic",
  "thiserror",

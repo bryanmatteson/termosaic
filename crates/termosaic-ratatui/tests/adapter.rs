@@ -4,9 +4,13 @@ use ratatui_core::buffer::Buffer;
 use ratatui_core::layout::Rect;
 use ratatui_core::style::{Color as RatatuiColor, Modifier};
 use ratatui_core::widgets::Widget;
-use termosaic::{AnsiColor, Color, Doc, HumanLayoutOptions, Theme, TokenStyle, tokens};
+use termosaic::{
+    AnsiColor, AttrSet, AttrValue, Color, ColorDepth, Doc, HumanLayoutOptions, StyleAttr, Theme,
+    TokenStyle, tokens,
+};
 use termosaic_ratatui::{
-    RatatuiRenderer, StyleConverter, render_doc, to_color, to_style, to_style_with, to_text,
+    RatatuiRenderer, StyleConverter, render_doc, to_color, to_color_at_depth, to_style,
+    to_style_with, to_text,
 };
 
 fn width(columns: u16) -> NonZeroU16 {
@@ -39,12 +43,39 @@ fn rgb_colors_convert_directly_and_ignore_the_ansi_fallback() {
 }
 
 #[test]
+fn depth_aware_color_conversion_uses_rgb_index_and_fallback() {
+    let color = Color::Rgb {
+        red: 255,
+        green: 85,
+        blue: 85,
+        fallback: AnsiColor::BrightRed,
+    };
+    assert_eq!(
+        to_color_at_depth(color, ColorDepth::TrueColor),
+        RatatuiColor::Rgb(255, 85, 85)
+    );
+    assert_eq!(
+        to_color_at_depth(color, ColorDepth::Ansi256),
+        RatatuiColor::Indexed(203)
+    );
+    assert_eq!(
+        to_color_at_depth(color, ColorDepth::Ansi16),
+        RatatuiColor::LightRed
+    );
+    assert_eq!(
+        to_color_at_depth(Color::Ansi(AnsiColor::BrightBlue), ColorDepth::Ansi16),
+        RatatuiColor::LightBlue
+    );
+}
+
+#[test]
 fn attributes_become_modifiers() {
     let style = to_style(TokenStyle {
         foreground: Some(Color::Ansi(AnsiColor::Green)),
         bold: true,
         dim: true,
         underline: true,
+        ..TokenStyle::default()
     });
     assert_eq!(style.fg, Some(RatatuiColor::Green));
     assert!(style.add_modifier.contains(Modifier::BOLD));
@@ -225,4 +256,72 @@ fn empty_widget_areas_are_a_no_op() {
     .expect("empty area is accepted");
 
     assert_eq!(buffer.cell((0, 0)).expect("cell").symbol(), " ");
+}
+
+#[test]
+fn backgrounds_convert_to_ratatui_backgrounds() {
+    let style = to_style(TokenStyle::on(
+        Color::Ansi(AnsiColor::White),
+        Color::Rgb {
+            red: 47,
+            green: 53,
+            blue: 73,
+            fallback: AnsiColor::Blue,
+        },
+    ));
+    assert_eq!(style.fg, Some(RatatuiColor::Gray));
+    assert_eq!(style.bg, Some(RatatuiColor::Rgb(47, 53, 73)));
+}
+
+#[test]
+fn a_background_only_style_leaves_the_foreground_unset() {
+    let style = to_style(TokenStyle::background(Color::Ansi(AnsiColor::Blue)));
+    assert_eq!(style.fg, None);
+    assert_eq!(style.bg, Some(RatatuiColor::Blue));
+}
+
+#[test]
+fn the_default_converter_ignores_backend_owned_attributes() {
+    let style = to_style(TokenStyle::default().with_attr(REVERSED, AttrValue::Flag(true)));
+    assert!(style.add_modifier.is_empty());
+    assert_eq!(style.fg, None);
+    assert_eq!(style.bg, None);
+}
+
+const REVERSED: StyleAttr = StyleAttr::from_static("ratatui.reversed");
+
+/// A host that gives its own attribute vocabulary an effect ratatui can express
+/// but Termosaic's four core fields cannot.
+struct ReversingConverter;
+
+impl StyleConverter for ReversingConverter {
+    fn color(&self, color: Color) -> RatatuiColor {
+        termosaic_ratatui::to_color(color)
+    }
+
+    fn attrs(
+        &self,
+        attrs: AttrSet,
+        style: ratatui_core::style::Style,
+    ) -> ratatui_core::style::Style {
+        match attrs.get(REVERSED).and_then(AttrValue::as_flag) {
+            Some(true) => style.add_modifier(Modifier::REVERSED),
+            _ => style,
+        }
+    }
+}
+
+#[test]
+fn a_host_converter_can_act_on_its_own_attributes() {
+    let style = to_style_with(
+        TokenStyle::default().with_attr(REVERSED, AttrValue::Flag(true)),
+        &ReversingConverter,
+    );
+    assert!(
+        style.add_modifier.contains(Modifier::REVERSED),
+        "the host's attribute vocabulary reached ratatui"
+    );
+
+    let untouched = to_style_with(TokenStyle::default(), &ReversingConverter);
+    assert!(untouched.add_modifier.is_empty());
 }

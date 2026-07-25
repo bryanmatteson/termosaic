@@ -336,7 +336,7 @@ fn theme_validation_building_catalog_and_fallback_are_pinned() {
     let base = termosaic::themes::default();
     let custom_style = TokenStyle::bold(Color::Ansi(AnsiColor::BrightGreen));
     let custom = Theme::inheriting("example", &base)
-        .rule(custom_token.clone(), custom_style)
+        .rule(custom_token.clone(), custom_style.clone())
         .expect("new selector")
         .build()
         .expect("theme");

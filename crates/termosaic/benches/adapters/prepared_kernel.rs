@@ -1,4 +1,4 @@
-//! Prepared Termosaic 0.2 human-document benchmark adapter.
+//! Prepared Termosaic 0.3 human-document benchmark adapter.
 
 use std::io::{self, Write};
 use std::num::NonZeroU16;

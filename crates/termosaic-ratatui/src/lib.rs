@@ -43,8 +43,8 @@ use ratatui_core::style::{Modifier, Style};
 use ratatui_core::text::{Line, Span, Text};
 use ratatui_core::widgets::Widget;
 use termosaic::{
-    AnsiColor, Color, Doc, HumanLayoutError, HumanLayoutOptions, PreparedDoc, StyledLine,
-    StyledRenderWorkspace, Theme, TokenStyle,
+    AnsiColor, AttrSet, Color, ColorDepth, Doc, HumanLayoutError, HumanLayoutOptions, PreparedDoc,
+    ResolvedColor, StyledLine, StyledRenderWorkspace, Theme, TokenStyle,
 };
 
 pub use ratatui_core;
@@ -58,12 +58,27 @@ pub trait StyleConverter {
     /// Converts one Termosaic color.
     fn color(&self, color: Color) -> ratatui_core::style::Color;
 
+    /// Applies backend-owned attributes to a style under construction.
+    ///
+    /// Termosaic carries [`AttrSet`] without interpreting
+    /// it. Override this to give a host's own attribute vocabulary — extra
+    /// modifiers, reversed video, anything ratatui expresses that Termosaic's
+    /// four core fields do not — an effect on the converted style. The default
+    /// ignores every attribute, matching Termosaic's own writers.
+    fn attrs(&self, _attrs: AttrSet, style: Style) -> Style {
+        style
+    }
+
     /// Converts one resolved token style.
     fn style(&self, style: TokenStyle) -> Style {
         let mut converted = Style::new();
         if let Some(foreground) = style.foreground {
             converted = converted.fg(self.color(foreground));
         }
+        if let Some(background) = style.background {
+            converted = converted.bg(self.color(background));
+        }
+        converted = self.attrs(style.attrs, converted);
         if style.bold {
             converted = converted.add_modifier(Modifier::BOLD);
         }
@@ -91,7 +106,9 @@ impl StyleConverter for NativeStyleConverter {
 ///
 /// RGB colors convert to [`ratatui_core::style::Color::Rgb`]; the ANSI
 /// fallback carried by [`termosaic::Color::Rgb`] is not consulted because
-/// color-depth policy belongs to the ratatui backend.
+/// color-depth policy belongs to the ratatui backend. Backend-owned attributes
+/// are ignored; use [`to_style_with`] with a converter that implements
+/// [`StyleConverter::attrs`] to act on them.
 #[must_use]
 pub fn to_style(style: TokenStyle) -> Style {
     to_style_with(style, &NativeStyleConverter)
@@ -111,6 +128,22 @@ pub fn to_style_with(style: TokenStyle, converter: &impl StyleConverter) -> Styl
 #[must_use]
 pub fn to_color(color: Color) -> ratatui_core::style::Color {
     NativeStyleConverter.color(color)
+}
+
+/// Converts a Termosaic color for a specific terminal color depth.
+///
+/// Truecolor preserves RGB values, 256-color terminals receive the nearest
+/// xterm palette index, and 16-color terminals receive the portable fallback
+/// carried by [`Color::Rgb`]. Direct ANSI colors retain their escape-code
+/// meaning at every depth.
+#[must_use]
+pub fn to_color_at_depth(color: Color, depth: ColorDepth) -> ratatui_core::style::Color {
+    use ratatui_core::style::Color as Ratatui;
+    match color.resolve(depth) {
+        ResolvedColor::Ansi(color) => native_color(Color::Ansi(color)),
+        ResolvedColor::Indexed(index) => Ratatui::Indexed(index),
+        ResolvedColor::Rgb { red, green, blue } => Ratatui::Rgb(red, green, blue),
+    }
 }
 
 fn native_color(color: Color) -> ratatui_core::style::Color {
