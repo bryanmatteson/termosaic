@@ -205,6 +205,10 @@ pub struct LanguageConfiguration {
 
 impl LanguageConfiguration {
     /// Builds and binds a Tree-sitter highlight configuration in one step.
+    ///
+    /// Tree-sitter 0.26 uses the last matching highlight pattern for a node.
+    /// Place specific patterns after general ones in `highlights_query`.
+    /// The capture map assigns tokens once Tree-sitter has chosen a capture.
     pub fn from_language(
         language: Language,
         name: impl Into<String>,
@@ -779,15 +783,51 @@ mod tests {
     }
 
     fn json_configuration(captures: CaptureMap) -> LanguageConfiguration {
+        // The grammar's generic string rule follows its key rule. Give
+        // the key pattern precedence when both match the same string.
+        let highlights = format!(
+            "{}\n(pair key: (string) @string.special.key)",
+            tree_sitter_json::HIGHLIGHTS_QUERY
+        );
         LanguageConfiguration::from_language(
             tree_sitter_json::LANGUAGE.into(),
             "json",
-            tree_sitter_json::HIGHLIGHTS_QUERY,
+            &highlights,
             "",
             "",
             captures,
         )
         .expect("JSON highlight query")
+    }
+
+    #[test]
+    fn json_keys_values_and_nested_escapes_have_distinct_tokens() {
+        let configuration = json_configuration(capture_map());
+        let source = r#"{"key":"a\nb"}"#;
+        let lines = SemanticHighlighter::new()
+            .document(&configuration, source, &CodeOptions::new())
+            .expect("highlight JSON")
+            .render_styled(
+                NonZeroU16::new(40).unwrap(),
+                &termosaic::themes::default(),
+                termosaic::HumanLayoutOptions::fast(),
+            )
+            .expect("layout JSON");
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].text(), source);
+        let runs = lines[0].runs();
+        for (text, token) in [
+            (r#""key""#, tokens::SYNTAX_PROPERTY),
+            (r#""a"#, tokens::SYNTAX_STRING),
+            (r"\n", tokens::SYNTAX_STRING_ESCAPE),
+            (r#"b""#, tokens::SYNTAX_STRING),
+        ] {
+            assert!(
+                runs.iter()
+                    .any(|run| run.text() == text && run.token() == &token),
+                "expected {text:?} with token {token:?} in {runs:?}"
+            );
+        }
     }
 
     #[test]

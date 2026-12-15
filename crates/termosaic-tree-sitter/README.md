@@ -13,38 +13,65 @@ It owns no grammar dependencies. Applications provide a Tree-sitter language,
 queries, and optional injection configurations while Termosaic supplies the
 semantic vocabulary and theme resolution.
 
+## Highlighting JSON
+
+Tree-sitter 0.26 uses the last matching highlight pattern for a node.
+In `tree-sitter-json` 0.24.8 the general string rule follows the key rule.
+Append the key pattern once during setup so a theme can distinguish property
+names from string values.
+
+```toml
+[dependencies]
+termosaic = { version = "0.4", default-features = false }
+termosaic-tree-sitter = "0.3"
+tree-sitter-json = "0.24.8"
+```
+
 ```rust
-use termosaic::tokens;
+use termosaic::{HumanLayoutOptions, StyledRenderWorkspace, themes, tokens};
 use termosaic_tree_sitter::{
     CaptureMap, CodeOptions, LanguageConfiguration, SemanticHighlighter,
 };
 
-# fn example() -> Result<(), Box<dyn std::error::Error>> {
-let mut captures = CaptureMap::standard().customize();
-captures.set("string.special.key", [tokens::SYNTAX_PROPERTY])?;
-captures.set("escape", [tokens::SYNTAX_STRING_ESCAPE])?;
-
-let language = LanguageConfiguration::from_language(
-    tree_sitter_json::LANGUAGE.into(),
-    "json",
-    tree_sitter_json::HIGHLIGHTS_QUERY,
-    "",
-    "",
-    captures.build(),
-)?;
-let options = CodeOptions::new().root_token(tokens::LANGUAGE_JSON);
-let doc = SemanticHighlighter::new().document(
-    &language,
-    r#"{"status":"ready"}"#,
-    &options,
-)?;
-# let _ = doc;
-# Ok(())
-# }
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut captures = CaptureMap::standard().customize();
+    captures.set("string.special.key", [tokens::SYNTAX_PROPERTY])?;
+    captures.set("escape", [tokens::SYNTAX_STRING_ESCAPE])?;
+    let highlights = format!(
+        "{}\n(pair key: (string) @string.special.key)",
+        tree_sitter_json::HIGHLIGHTS_QUERY
+    );
+    let language = LanguageConfiguration::from_language(
+        tree_sitter_json::LANGUAGE.into(),
+        "json",
+        &highlights,
+        "",
+        "",
+        captures.build(),
+    )?;
+    let options = CodeOptions::new().root_token(tokens::LANGUAGE_JSON);
+    let mut highlighter = SemanticHighlighter::new();
+    let source = r#"{"status":"ready"}"#;
+    let prepared = highlighter.document(&language, source, &options)?.prepare()?;
+    let mut workspace = StyledRenderWorkspace::new();
+    let lines = prepared.render_styled_into(
+        40u16.try_into()?,
+        &themes::default(),
+        HumanLayoutOptions::fast(),
+        &mut workspace,
+    )?;
+    assert_eq!(lines[0].text(), source);
+    assert!(lines[0].runs().iter().any(|run| run.token() == &tokens::SYNTAX_PROPERTY));
+    Ok(())
+}
 ```
 
-The grammar in this example is a development dependency only; consumers select
-and version their own Tree-sitter grammars. The crate supports Rust 1.88 and
+Reuse the language configuration and highlighter for the next edit.
+Keep the prepared document, theme and workspace for redraws and resizes.
+Use `runs()` to paint each styled fragment directly. The `text()` call in
+the assertion builds an owned string for comparison.
+
+Applications select their own grammar. The crate supports Rust 1.88 and
 newer, matching Termosaic itself. `LanguageConfiguration::standard(language,
 name, highlights_query)` is the shortest path for grammars whose queries use
 the standard capture vocabulary. `standard_with_queries` adds injection and

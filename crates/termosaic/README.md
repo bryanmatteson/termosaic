@@ -19,15 +19,37 @@ classes, so mixed human and machine streams cannot silently contaminate each oth
 | `progress` | yes | Coordinated stderr progress handles |
 | `adaptive-tables` | no | Width-aware borderless tables |
 | `background-probe` | no | Opt-in OSC 11 terminal background detection |
+| `typography` | no | OpenType shaping, bidirectional text and pixel rendering through Laidout |
+| `laidout-research` | no | Laidout's experimental layout APIs |
 
 The core library, including human and machine-text writers, opaque bytes,
 semantic tokens, themes, document layout, and fixed tables, builds with default
 features disabled. Termosaic 0.4 supports Rust 1.88 and newer.
 
+## Choosing a renderer
+
+For a terminal UI, use [termosaic-ratatui](https://crates.io/crates/termosaic-ratatui)
+to paint prepared documents into a Ratatui buffer. For syntax highlighting,
+[termosaic-tree-sitter](https://crates.io/crates/termosaic-tree-sitter) turns
+source code into a semantic `Doc` that any Termosaic renderer can use.
+Both integrations are optional. A JSON viewer can use them together.
+
+```toml
+[dependencies]
+termosaic = { version = "0.4", default-features = false }
+termosaic-ratatui = "0.3"
+termosaic-tree-sitter = "0.3"
+tree-sitter-json = "0.24.8"
+```
+
+Highlight and prepare when the source changes. Retain a `RatatuiRenderer`
+and pass it the prepared document, theme and current widget bounds each frame.
+This configuration leaves Termosaic's JSON serializer and progress UI disabled.
+
 ## Laidout layout engine
 
-Termosaic 0.4 uses Laidout 0.4. Its optional `typography` feature enables
-OpenType shaping, bidi layout and painting in the re-exported crate.
+For a pixel renderer, enable `typography` on Termosaic to use Laidout 0.4
+for OpenType shaping, bidirectional layout and painting.
 `PreparedDoc::render_styled_into` retains the selected layout and resolved
 lines. Reuse the same workspace, preparation and theme for allocation-free
 redraws. A theme change reuses the geometry. A width or strategy change

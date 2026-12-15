@@ -9,6 +9,12 @@ escapes. It integrates with Ratatui hosts that resolve a compatible
 
 ## Example
 
+```toml
+[dependencies]
+termosaic = { version = "0.4", default-features = false }
+termosaic-ratatui = "0.3"
+```
+
 ```rust
 use termosaic::{AnsiColor, Color, Doc, HumanLayoutOptions, Theme, TokenStyle, tokens};
 use termosaic_ratatui::ratatui_core::{buffer::Buffer, layout::Rect};
@@ -24,13 +30,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let area = Rect::new(0, 0, 20, 1);
     let mut buffer = Buffer::empty(area);
-    termosaic_ratatui::render_doc(
-        &doc,
+    let prepared = doc.prepare()?;
+    let mut renderer = termosaic_ratatui::RatatuiRenderer::new();
+    renderer.render_prepared_doc(
+        &prepared,
         &theme,
         HumanLayoutOptions::fast(),
         area,
         &mut buffer,
     )?;
+    assert_eq!(buffer.cell((0, 0)).unwrap().symbol(), "r");
     Ok(())
 }
 ```
@@ -59,10 +68,6 @@ through `termosaic_ratatui::ratatui_core`, preventing duplicate-version type
 mismatches. Full `ratatui` integrations resolve a `ratatui-core` release
 compatible with this adapter.
 
-## License
-
-MIT
-
 ## Backgrounds and host attributes
 
 Termosaic backgrounds convert to ratatui backgrounds. Backend-owned attributes
@@ -70,9 +75,9 @@ are ignored by default; implement `StyleConverter::attrs` to act on a vocabulary
 your host mints:
 
 ```rust
-use ratatui_core::style::{Modifier, Style};
 use termosaic::{AttrSet, AttrValue, Color, StyleAttr};
-use termosaic_ratatui::StyleConverter;
+use termosaic_ratatui::{StyleConverter, ratatui_core};
+use ratatui_core::style::{Modifier, Style};
 
 const REVERSED: StyleAttr = StyleAttr::from_static("ratatui.reversed");
 
@@ -91,3 +96,7 @@ impl StyleConverter for HostConverter {
     }
 }
 ```
+
+## License
+
+MIT
