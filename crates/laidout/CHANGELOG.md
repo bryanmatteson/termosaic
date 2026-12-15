@@ -2,7 +2,7 @@
 
 All notable changes to Laidout are documented here.
 
-## 0.4.0 (unreleased)
+## 0.4.0 - 2026-12-15
 
 - Kept the Metal test panel visible across Spaces and checked visibility
   changes between display-link callbacks. Added drawable IDs, an optional
