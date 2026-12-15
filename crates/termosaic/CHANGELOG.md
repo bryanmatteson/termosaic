@@ -5,6 +5,9 @@ All notable changes to Termosaic are documented here.
 ## 0.4.0 (unreleased)
 
 - Re-export Laidout 0.4 and add opt-in typography.
+- Fast layout reserves space for the suffix after a fill's last item.
+  For example, at width six, `[ab cd]` now breaks before `cd` so the
+  closing bracket fits. Earlier boundaries still look only one item ahead.
 - Cache styled frames by preparation, layout options and theme identity.
   Theme changes reuse geometry and resolve each selected span once.
 - Report frame line, run and span storage failures explicitly.

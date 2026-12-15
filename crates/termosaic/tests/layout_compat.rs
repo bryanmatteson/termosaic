@@ -12,6 +12,10 @@ use termosaic::{
 #[allow(dead_code)]
 mod baseline_layout;
 
+#[path = "support/fill_reference.rs"]
+mod fill_reference;
+use fill_reference::FillRule;
+
 #[derive(Clone, Debug)]
 enum CompatibilityDoc {
     Text(String),
@@ -178,12 +182,37 @@ fn neutral_ast_converts_to_both_independent_document_types() {
 
 proptest! {
     #[test]
-    fn frozen_baseline_matches_live_pre_migration_layout(
+    fn frozen_and_current_layout_match_their_fill_contracts(
         doc in compatibility_strategy(),
         width in 1u16..80,
     ) {
-        prop_assert_eq!(render_current(&doc, width), render_baseline(&doc, width));
+        let old = fill_reference::render(&doc, width, FillRule::NextChild);
+        let new = fill_reference::render(&doc, width, FillRule::IncludeSuffix);
+        prop_assert_eq!(render_baseline(&doc, width), old);
+        prop_assert_eq!(render_current(&doc, width), new);
     }
+}
+
+#[test]
+fn final_fill_boundary_reserves_the_following_columns() {
+    use CompatibilityDoc::{Concat, Fill, Line, Text};
+
+    let empty = Concat(vec![
+        Fill(vec![Line, Text(String::new())]),
+        Fill(vec![Text("a".into())]),
+    ]);
+    assert_eq!(render_baseline(&empty, 1), b"\n a\n");
+    assert_eq!(render_current(&empty, 1), b"\n\na\n");
+    assert_eq!(render_current(&empty, 2), b"\n a\n");
+
+    let bracketed = Concat(vec![
+        Text("[".into()),
+        Fill(vec![Text("ab".into()), Text("cd".into())]),
+        Text("]".into()),
+    ]);
+    assert_eq!(render_baseline(&bracketed, 6), b"[ab cd]\n");
+    assert_eq!(render_current(&bracketed, 6), b"[ab\ncd]\n");
+    assert_eq!(render_current(&bracketed, 7), b"[ab cd]\n");
 }
 
 #[test]

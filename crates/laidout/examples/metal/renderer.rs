@@ -132,7 +132,7 @@ extern "C" {
         uploaded_rows: u32,
         reference: *const Color,
         frames: u32,
-        display: bool,
+        mode: u32,
     ) -> i32;
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -141,10 +141,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     fn assert_send<T: Send>() {}
     assert_send::<Renderer>();
     let mut args = std::env::args().skip(1);
-    let display = match args.next().as_deref() {
-        Some("display") => true,
-        Some("offscreen") => false,
-        _ => panic!("choose display or offscreen"),
+    // Keep these values in sync with Mode in host.m.
+    let mode = match args.next().as_deref() {
+        Some("offscreen") => 0,
+        Some("display") => 1,
+        Some("fullscreen") => 2,
+        _ => return Err("choose offscreen, display or fullscreen".into()),
     };
     let frames: u32 = args.next().unwrap().parse()?;
     assert!((120..=72000).contains(&frames));
@@ -268,7 +270,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             used,
             reference.as_ptr(),
             frames,
-            display,
+            mode,
         )
     };
     println!(

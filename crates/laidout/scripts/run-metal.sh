@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: scripts/run-metal.sh [display|offscreen] [frames] [regular.ttf ...]
+# Usage: scripts/run-metal.sh [display|fullscreen|offscreen] [frames] [regular.ttf ...]
 set -euo pipefail
 cd "$(dirname -- "$0")/.."
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/../../target}"

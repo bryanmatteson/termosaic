@@ -5,6 +5,14 @@ cd "$(dirname -- "${BASH_SOURCE[0]}")/.."
 
 export RUST_TEST_THREADS=1
 
+if [[ $(uname -s) == Darwin ]]; then
+  out=${CARGO_TARGET_DIR:-target}/metal
+  mkdir -p "$out"
+  clang -std=c11 -Wall -Wextra -Werror tests/metal_cadence.c -o "$out/cadence-test"
+  "$out/cadence-test"
+  clang -fsyntax-only -fobjc-arc -fblocks -mmacosx-version-min=14.0 -Wall -Wextra -Werror examples/metal/host.m
+fi
+
 cargo fmt --all -- --check
 cargo test --all-targets
 # Keep source locations in trybuild's diagnostics on machines where a

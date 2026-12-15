@@ -4,6 +4,10 @@ All notable changes to Laidout are documented here.
 
 ## 0.4.0 (unreleased)
 
+- Added full-screen Metal presentation with display-link scheduling, a
+  full-resolution readback check and a wait for the last visible frame.
+  Both visible modes now reject half-period changes on adaptive displays.
+
 - Preserved glyph overhangs and cursor order across physical lines.
   Document painting only needs scratch for visible rows.
 - Used cached widths for fitting document lines, direct placement for

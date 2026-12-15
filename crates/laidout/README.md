@@ -182,15 +182,16 @@ Run these from the checkout with the bundled test fonts and Apple Color Emoji.
 ```sh
 ./scripts/run-metal.sh offscreen 3600
 ./scripts/run-metal.sh display 3600
+LAIDOUT_FRAME_CSV=fullscreen.csv ./scripts/run-metal.sh fullscreen 36000
 ```
 
-Both commands run in an AppKit desktop session. They compare a 1024 × 768
+All three modes run in an AppKit desktop session. They compare a 1024 × 768
 Metal frame with the software canvas, then measure scrolling, width changes,
 picking, selection, cursor placement and instanced rendering. A worker
 prepares a change and the renderer publishes it during the timed run.
 The Rust allocator counter includes publication, frame production and the
 first draw. Setup, edit preparation, atlas updates, retirement, the native
-host and the driver are outside the counter. Both modes use a dedicated
+host and the driver are outside the counter. All modes use a dedicated
 producer that requests a preemptible 1 ms CPU slice and falls back to
 interactive scheduling if the request fails. Set `LAIDOUT_FRAME_CSV` to
 save per-frame timestamps including drawable requests, buffer availability,
@@ -203,20 +204,37 @@ Its producer uses three reusable buffers and absolute 120 Hz wake times.
 A single completion more than one period after the scheduled start fails
 the run.
 
-Display mode uses an opaque, borderless panel. An AppKit display link
-requests 120 Hz and monitors visibility. A single worker acquires one of
-two drawables before sampling the current scene. Metal schedules each
-swap at least 1/120 s after the previous presentation.
-The host measures drawable wait time and the delay from GPU completion
-to presentation. It checks every presentation interval, starting with the
-transition out of warmup. A missing or out-of-order frame, an interval
-outside half to one and a half periods, occlusion or GPU completion more
-than one period after acquisition fails the run. For each long interval,
-the host also checks whether the GPU had already finished before the
-preceding presentation. Use the offscreen run to separate frame production
-from the availability of display drawables. Both modes report CPU,
-submission and GPU times separately. Display cadence depends on the
-hardware, refresh policy and system load.
+The `display` mode opens a nonactivating panel on the shared desktop.
+It acquires one of two drawables before sampling the scene and asks Metal
+to hold the previous frame for at least 1/120 s. Desktop composition can
+delay a ready frame. Use `offscreen` to isolate frame production.
+
+Use `fullscreen` for a sustained on-screen test. It activates a normal
+macOS full-screen window. Escape cancels the run. An opaque Metal layer
+fills the backing surface, with the scene centered at an integer scale.
+The readback checks every backing pixel, including the margins. On Apple
+silicon this configuration is eligible for [direct display](https://developer.apple.com/documentation/metal/managing-your-game-window-for-metal-in-macos).
+macOS decides whether to use it.
+
+A [Metal display link](https://developer.apple.com/documentation/quartzcore/cametaldisplaylink)
+delivers timed drawables on a dedicated thread. The renderer waits for
+Metal to schedule the work, requests the swap before returning the update
+and keeps the link running through the last presentation callback. VSync
+stays enabled. The visible tests prevent idle display sleep while running.
+The CSV records the link's CPU deadline in
+`commit_deadline_s` and predicted presentation in `due_s` for this mode.
+The system can queue multiple refreshes. Check draw-to-presentation delay
+separately from throughput.
+
+Both visible modes request 120 Hz and monitor visibility on the main
+thread. The host checks actual [Metal presentation times](https://developer.apple.com/documentation/metal/mtldrawable/presentedtime)
+starting with the transition out of warmup. A missing or out-of-order
+frame, an interval more than a quarter period from 8.333 ms, occlusion
+or GPU completion more than one period after drawable acquisition fails
+the run. This catches half-period steps on adaptive displays. The host
+also reports how many late frames had finished on the GPU before the
+preceding presentation. Results depend on the screen, refresh policy
+and system load.
 
 ### Unicode reference checks
 
