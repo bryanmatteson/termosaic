@@ -14,7 +14,7 @@ enum { Width = 1024, Height = 768, Capacity = 8192, Buffers = 3, Drawables = 2, 
 static const double period = 1.0 / 120.0;
 typedef size_t (*Draw)(void *, unsigned, void *, size_t);
 typedef struct {
-    double wake, begin, cpu, encode, submit, start, end, presented, due, target;
+    double requested, wake, begin, cpu, encode, submit, start, end, presented, due, target;
     size_t quads;
 } Sample;
 
@@ -162,9 +162,9 @@ static void serviceEvents(double duration) {
             s->presented = d.presentedTime;
             dispatch_group_leave(self->shown);
         }];
-        // The layer is synchronized to the display. Use its refresh clock
-        // directly instead of imposing a second, rounded minimum interval.
-        [cmd presentDrawable:drawable];
+        // Pace relative to the last real presentation. This avoids queueing
+        // multiple swaps for the same refresh after a delayed drawable.
+        [cmd presentDrawable:drawable afterMinimumDuration:period];
     }
     [cmd commit];
     s->submit = CACurrentMediaTime()-begin;
@@ -195,9 +195,66 @@ static void serviceEvents(double duration) {
     return !different && !errors;
 }
 
+// AppKit stays on the main thread. A dedicated producer samples input only
+// after Metal supplies a drawable, or on absolute ticks in offscreen mode.
+// No shared dispatch worker has its scheduling policy changed.
+- (void)produce:(CAMetalLayer *)layer {
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    NSThread *worker = [[NSThread alloc] initWithBlock:^{
+        @autoreleasepool {
+            mach_timebase_info_data_t tb;
+            mach_timebase_info(&tb);
+            double ticks = 1e9*tb.denom/tb.numer;
+            thread_time_constraint_policy_data_t policy = {
+                .period = (uint32_t)(period*ticks),
+                .computation = (uint32_t)(0.001*ticks),
+                .constraint = (uint32_t)(0.004*ticks),
+                .preemptible = TRUE,
+            };
+            thread_t thread = pthread_mach_thread_np(pthread_self());
+            kern_return_t kr = thread_policy_set(thread, THREAD_TIME_CONSTRAINT_POLICY,
+                (thread_policy_t)&policy, THREAD_TIME_CONSTRAINT_POLICY_COUNT);
+            printf("Dedicated producer   %s\n",kr==KERN_SUCCESS ? "1 ms preemptible time constraint" : "interactive QoS");
+            uint64_t start = mach_absolute_time();
+            double origin = CACurrentMediaTime();
+            double stop = origin+self->limit*period*1.5+2;
+            while (self->count < self->limit) @autoreleasepool {
+                unsigned index = self->count;
+                Sample *sample = self->samples + index;
+                id<CAMetalDrawable> drawable = nil;
+                double scheduled;
+                if (layer) {
+                    sample->requested = CACurrentMediaTime();
+                    if (sample->requested >= stop) break;
+                    drawable = [layer nextDrawable];
+                    if (!drawable) break;
+                    scheduled = CACurrentMediaTime();
+                } else {
+                    scheduled = origin+index*period;
+                    mach_wait_until(start+(uint64_t)(index*period*ticks));
+                }
+                sample->target = scheduled+period;
+                sample->due = scheduled+(layer ? Drawables : Buffers)*period;
+                [self render:drawable];
+            }
+            if (kr==KERN_SUCCESS) {
+                thread_standard_policy_data_t standard = {0};
+                thread_policy_set(thread, THREAD_STANDARD_POLICY,(thread_policy_t)&standard,THREAD_STANDARD_POLICY_COUNT);
+            }
+        }
+        dispatch_semaphore_signal(done);
+    }];
+    worker.qualityOfService = NSQualityOfServiceUserInteractive;
+    [worker start];
+    // The Rust scene stays exclusively borrowed until the producer returns.
+    while (dispatch_semaphore_wait(done,DISPATCH_TIME_NOW)) @autoreleasepool {
+        serviceEvents(0.035);
+    }
+}
+
 - (int)run:(BOOL)display {
     printf("%s   %dx%d   %u measured frames   %s\n", gpu.name.UTF8String, Width,Height,limit-Warmup,
-           display ? "CAMetalLayer, two drawables, display synchronized" : "paced offscreen, triple buffered");
+           display ? "CAMetalLayer, two drawables, paced presentation" : "paced offscreen, triple buffered");
     if (display) {
         NSScreen *screen = [NSScreen mainScreen];
         if (!screen) return 2;
@@ -240,24 +297,7 @@ static void serviceEvents(double duration) {
         [link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
         double timeout = CACurrentMediaTime()+1;
         while (refreshes<10 && CACurrentMediaTime()<timeout) serviceEvents(period);
-        dispatch_group_t producer = dispatch_group_create();
-        dispatch_queue_t worker = dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE,0);
-        dispatch_group_async(producer,worker,^{
-            double stop = CACurrentMediaTime()+self->limit*period*1.5+2;
-            while (self->count < self->limit && CACurrentMediaTime() < stop) @autoreleasepool {
-                id<CAMetalDrawable> surface = [layer nextDrawable];
-                if (!surface) break;
-                double now = CACurrentMediaTime();
-                self->samples[self->count].due = now+Drawables*period;
-                self->samples[self->count].target = now+period;
-                [self render:surface];
-            }
-        });
-        // The Rust scene stays exclusively borrowed until the producer
-        // returns. Drain outstanding presentation callbacks before closing.
-        while (dispatch_group_wait(producer,DISPATCH_TIME_NOW)) @autoreleasepool {
-            serviceEvents(0.035);
-        }
+        [self produce:layer];
         printf("%u independent display callbacks, %u frames\n",refreshes,count);
         timeout = CACurrentMediaTime()+2;
         while (dispatch_group_wait(shown,DISPATCH_TIME_NOW) && CACurrentMediaTime()<timeout) @autoreleasepool {
@@ -272,34 +312,7 @@ static void serviceEvents(double duration) {
             return 2;
         }
     } else {
-        mach_timebase_info_data_t tb;
-        mach_timebase_info(&tb);
-        // Unlike the display link, a headless producer has no inherited
-        // display deadline. Request a bounded, preemptible 1 ms time slice
-        // on this thread only. Sleeping between frames leaves the CPU free.
-        double ticks = 1e9*tb.denom/tb.numer;
-        thread_time_constraint_policy_data_t policy = {
-            .period = (uint32_t)(period*ticks),
-            .computation = (uint32_t)(0.001*ticks),
-            .constraint = (uint32_t)(0.004*ticks),
-            .preemptible = TRUE,
-        };
-        thread_t thread = pthread_mach_thread_np(pthread_self());
-        kern_return_t kr = thread_policy_set(thread, THREAD_TIME_CONSTRAINT_POLICY,
-            (thread_policy_t)&policy, THREAD_TIME_CONSTRAINT_POLICY_COUNT);
-        printf("Offscreen AppKit producer   %s\n",kr==KERN_SUCCESS ? "1 ms preemptible time constraint" : "interactive QoS");
-        uint64_t start = mach_absolute_time();
-        double origin = CACurrentMediaTime();
-        while (count<limit) @autoreleasepool {
-            mach_wait_until(start+(uint64_t)(count*period*1e9*tb.denom/tb.numer));
-            samples[count].target = origin+(count+1)*period;
-            samples[count].due = origin+(count+Buffers)*period;
-            [self render:nil];
-        }
-        if (kr==KERN_SUCCESS) {
-            thread_standard_policy_data_t standard = {0};
-            thread_policy_set(thread, THREAD_STANDARD_POLICY,(thread_policy_t)&standard,THREAD_STANDARD_POLICY_COUNT);
-        }
+        [self produce:nil];
         dispatch_group_wait(completed,DISPATCH_TIME_FOREVER);
     }
     return [self report:display];
@@ -316,10 +329,10 @@ static void serviceEvents(double duration) {
     const char *path=getenv("LAIDOUT_FRAME_CSV");
     FILE *log=path ? fopen(path,"w") : NULL;
     if (path && !log) { perror("frame CSV"); free(values); return 2; }
-    if (log) fprintf(log,"frame,instances,thread_cpu_s,encode_s,submit_s,gpu_start_s,gpu_end_s,target_s,due_s,presented_s,wake_s,begin_s\n");
+    if (log) fprintf(log,"frame,instances,thread_cpu_s,encode_s,submit_s,gpu_start_s,gpu_end_s,target_s,due_s,presented_s,wake_s,begin_s,requested_s\n");
     for (unsigned i=0;i<n;i++) {
         Sample *s=&p[i];
-        if (log) fprintf(log,"%u,%zu,%.9f,%.9f,%.9f,%.9f,%.9f,%.9f,%.9f,%.9f,%.9f,%.9f\n",i,s->quads,s->cpu,s->encode,s->submit,s->start,s->end,s->target,s->due,s->presented,s->wake,s->begin);
+        if (log) fprintf(log,"%u,%zu,%.9f,%.9f,%.9f,%.9f,%.9f,%.9f,%.9f,%.9f,%.9f,%.9f,%.9f\n",i,s->quads,s->cpu,s->encode,s->submit,s->start,s->end,s->target,s->due,s->presented,s->wake,s->begin,s->requested);
         quads+=s->quads;
         if (s->end>s->due) late++;
         if (s->end>s->target) lateTarget++;
@@ -343,7 +356,8 @@ static void serviceEvents(double duration) {
            (double)quads/n,atomic_load(&errors),over,late);
     printf("%u GPU completions over 8.33 ms from %s\n",lateTarget,display ? "drawable acquisition" : "scheduled start");
 #define REPORT(name,value) do {for(unsigned i=0;i<n;i++) values[i]=(value); stats(name,values,n);} while(0)
-    if (!display) REPORT("Wake delay",p[i].wake-p[i].target+period);
+    if (display) REPORT("Waiting for drawable",p[i].target-period-p[i].requested);
+    else REPORT("Wake delay",p[i].wake-p[i].target+period);
     REPORT("Instance buffer wait",p[i].begin-p[i].wake);
     REPORT("Rust thread CPU",p[i].cpu);
     REPORT("Rust wall time",p[i].encode);
@@ -396,25 +410,7 @@ int run_metal(void *context, Draw draw, const unsigned char *rgba,unsigned w,uns
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
         [NSApp finishLaunching];
-        __block int result = 2;
-        if (display) {
-            result = [driver run:YES];
-        } else {
-            // Keep event delivery on the main thread. Only this dedicated
-            // thread requests a time constraint, never a shared dispatch worker.
-            dispatch_semaphore_t done = dispatch_semaphore_create(0);
-            NSThread *producer = [[NSThread alloc] initWithBlock:^{
-                @autoreleasepool {
-                    result = [driver run:NO];
-                    dispatch_semaphore_signal(done);
-                }
-            }];
-            producer.qualityOfService = NSQualityOfServiceUserInteractive;
-            [producer start];
-            while (dispatch_semaphore_wait(done,DISPATCH_TIME_NOW)) @autoreleasepool {
-                serviceEvents(0.035);
-            }
-        }
+        int result = [driver run:display];
         [NSProcessInfo.processInfo endActivity:activity];
         return result;
     }

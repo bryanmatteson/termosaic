@@ -186,23 +186,26 @@ picking, selection, cursor placement and instanced rendering. A worker
 prepares a change and the renderer publishes it during the timed run.
 The Rust allocator counter includes publication, frame production and the
 first draw. Setup, edit preparation, atlas updates, retirement, the native
-host and the driver are outside the counter.
+host and the driver are outside the counter. Both modes use a dedicated
+producer that requests a preemptible 1 ms CPU slice and falls back to
+interactive scheduling if the request fails. Set `LAIDOUT_FRAME_CSV` to
+save per-frame timestamps including drawable requests, buffer availability,
+submission, GPU execution and presentation.
 
 The offscreen test keeps the main event loop active without opening a window.
 Its producer uses three reusable buffers and absolute 120 Hz wake times.
 A single completion more than one period after the scheduled start fails
-the run. The producer requests a preemptible 1 ms CPU slice. Set
-`LAIDOUT_FRAME_CSV` to save wake, buffer availability, submission, GPU and
-presentation timestamps.
+the run.
 
 Display mode opens a temporary panel. An AppKit display link requests 120 Hz
 and monitors visibility. A single worker acquires one of two drawables
-before sampling the current scene. The synchronized layer presents on the
-display clock. The host measures the delay from GPU completion to actual
-presentation. Missing frames, presentation gaps over 12.5 ms, occlusion or
-GPU completion more than one period after drawable acquisition fail the run. Results depend on the hardware, refresh
-policy and system load. Both modes report CPU, submission and GPU times
-separately.
+before sampling the current scene. Metal schedules each frame relative
+to the previous presentation. The host measures drawable wait time and
+the delay from GPU completion to actual presentation. Missing frames,
+presentation gaps over 12.5 ms, occlusion or GPU completion more than one
+period after drawable acquisition fail the run. Results depend on the
+hardware, refresh policy and system load. Both modes report CPU, submission
+and GPU times separately.
 
 ### Unicode reference checks
 
