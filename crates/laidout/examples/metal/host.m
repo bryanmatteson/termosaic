@@ -72,7 +72,6 @@ static void serviceEvents(double duration) {
     unsigned count, limit;
     atomic_uint errors;
     __weak NSPanel *window;
-    double minimumDuration;
     unsigned refreshes;
     unsigned occluded;
 }
@@ -168,7 +167,9 @@ static void serviceEvents(double duration) {
             s->presented = d.presentedTime;
             dispatch_group_leave(self->shown);
         }];
-        [cmd presentDrawable:drawable afterMinimumDuration:minimumDuration];
+        // Pace each drawable from the previous presentation. Absolute
+        // targets can become stale while the layer withholds drawables.
+        [cmd presentDrawable:drawable afterMinimumDuration:period];
     }
     [cmd commit];
     s->submit = CACurrentMediaTime()-begin;
@@ -262,12 +263,6 @@ static void serviceEvents(double duration) {
     if (display) {
         NSScreen *screen = [NSScreen mainScreen];
         if (!screen) return 2;
-        // The panel's actual refresh interval can be a few microseconds
-        // shorter than nominal. A full nominal minimum can exclude the
-        // next vblank. Allow 0.1 ms for phase jitter only where display
-        // sync already caps delivery at 120 Hz. Deadlines stay at 1/120 s.
-        minimumDuration = screen.maximumFramesPerSecond == 120 ? period-0.0001 : period;
-        printf("Minimum presentation interval %.4f ms\n",minimumDuration*1000);
         CGFloat scale = screen.backingScaleFactor;
         printf("Screen %s   maximum %ld Hz\n", screen.localizedName.UTF8String,(long)screen.maximumFramesPerSecond);
         NSRect bounds = NSMakeRect(0,0,Width/scale,Height/scale);

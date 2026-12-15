@@ -8,8 +8,9 @@ All notable changes to Laidout are documented here.
   Document painting only needs scratch for visible rows.
 - Used cached widths for fitting document lines, direct placement for
   left-to-right text and sparse glyph indexes for atlas batches.
-- Accounted for refresh variation on 120 Hz Metal displays and checked
-  short intervals and the transition out of warmup.
+- Checked every Metal presentation interval, including short intervals
+  and the transition out of warmup. Reported long intervals where the GPU
+  had already finished before the preceding presentation.
 
 - Added shared document snapshots, worker-prepared edits, constant-time
   publication with stale-edit rejection and incremental atlas row uploads.

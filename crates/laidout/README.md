@@ -203,18 +203,20 @@ Its producer uses three reusable buffers and absolute 120 Hz wake times.
 A single completion more than one period after the scheduled start fails
 the run.
 
-Display mode opens a temporary opaque, borderless panel. An AppKit display link requests 120 Hz
-and monitors visibility. A single worker acquires one of two drawables
-before sampling the current scene. Metal schedules each frame relative
-to the previous presentation. On a 120 Hz screen the scheduling request
-allows 0.1 ms for refresh variation. The GPU budget remains 1/120 s.
+Display mode uses an opaque, borderless panel. An AppKit display link
+requests 120 Hz and monitors visibility. A single worker acquires one of
+two drawables before sampling the current scene. Metal schedules each
+swap at least 1/120 s after the previous presentation.
 The host measures drawable wait time and the delay from GPU completion
 to presentation. It checks every presentation interval, starting with the
 transition out of warmup. A missing or out-of-order frame, an interval
 outside half to one and a half periods, occlusion or GPU completion more
-than one period after acquisition fails the run. Results depend on the
-hardware, refresh policy and system load. Both modes report CPU, submission
-and GPU times separately.
+than one period after acquisition fails the run. For each long interval,
+the host also checks whether the GPU had already finished before the
+preceding presentation. Use the offscreen run to separate frame production
+from the availability of display drawables. Both modes report CPU,
+submission and GPU times separately. Display cadence depends on the
+hardware, refresh policy and system load.
 
 ### Unicode reference checks
 
