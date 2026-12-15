@@ -80,6 +80,20 @@ fn fast_packs_the_longest_fitting_prefix_and_preserves_source_indentation() {
 }
 
 #[test]
+fn indic_linker_needs_a_preceding_consonant_to_join_the_next_one() {
+    use laidout::{text::segments, WrapMode};
+    for (source, starts) in [
+        ("\u{94d}क", &[0, 3][..]),
+        ("\u{94d}\u{308}क", &[0, 5]),
+        ("a\u{94d}त", &[0, 4]),
+        ("क\u{94d}त", &[0]),
+    ] {
+        let actual = segments(source, WrapMode::NoWrap).map(|(start, _, _)| start);
+        assert!(actual.eq(starts.iter().copied()), "{source:?}");
+    }
+}
+
+#[test]
 fn unicode_boundaries_respect_punctuation_glue_and_graphemes() {
     use laidout::{from_text_wrapped, WrapMode};
     for strategy in [LayoutStrategy::Fast, LayoutStrategy::Exact] {

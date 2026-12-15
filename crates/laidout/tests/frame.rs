@@ -229,7 +229,12 @@ fn cache_keys_include_every_option_and_annotation_identity_and_failures_are_atom
 
 #[test]
 fn reserved_frames_cover_real_source_at_changing_widths() {
-    let source = include_str!("../examples/readme.rs");
+    let expected = include_str!("../examples/readme.rs").replace("\r\n", "\n");
+    check_reserved_source(&expected, &expected);
+    check_reserved_source(&expected.replace('\n', "\r\n"), &expected);
+}
+
+fn check_reserved_source(source: &str, expected: &str) {
     let prepared = from_text_wrapped(source, IngestOptions::default(), WrapMode::Unicode)
         .unwrap()
         .prepare()
@@ -238,7 +243,7 @@ fn reserved_frames_cover_real_source_at_changing_widths() {
     renderer.reserve_frame(&prepared).unwrap();
     renderer.workspace_mut().set_mode(WorkspaceMode::Fixed);
     let mut frame = renderer.frame(&prepared, fast(240)).unwrap();
-    assert_eq!(reconstruct(&frame), source);
+    assert_eq!(reconstruct(&frame), expected);
     renderer.reserve_frame(&prepared).unwrap();
     for width in [10, 1, 40, 100, 11, 80, 240] {
         assert!(renderer
