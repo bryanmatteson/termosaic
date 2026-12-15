@@ -344,6 +344,20 @@ impl<'a, Styles: Copy> Paragraph<'a, Styles> {
         }
     }
 
+    // TextDocument shapes each physical line without its terminator. If
+    // even the largest possible positive kerning correction fits, no wrap
+    // candidate can overflow. Preserve the actual terminal width.
+    #[cfg(feature = "typography")]
+    pub(crate) fn single_line(&self, width: NonZeroU32, extra: u32) -> Option<LineSlot> {
+        let end = self.clusters.len();
+        (self.column(end).saturating_add(extra) <= width.get()).then(|| LineSlot {
+            start: 0,
+            end,
+            indent: 0,
+            columns: self.row_width(0, end, 0),
+        })
+    }
+
     #[cfg(feature = "typography")]
     pub(crate) fn indexed(
         &self,

@@ -4,6 +4,13 @@ All notable changes to Laidout are documented here.
 
 ## 0.4.0 (unreleased)
 
+- Preserved glyph overhangs and cursor order across physical lines.
+  Document painting only needs scratch for visible rows.
+- Used cached widths for fitting document lines, direct placement for
+  left-to-right text and sparse glyph indexes for atlas batches.
+- Accounted for refresh variation on 120 Hz Metal displays and checked
+  short intervals and the transition out of warmup.
+
 - Added shared document snapshots, worker-prepared edits, constant-time
   publication with stale-edit rejection and incremental atlas row uploads.
 - Added break span IDs for consumers retaining non-copyable styles.

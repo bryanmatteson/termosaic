@@ -72,6 +72,7 @@ static void serviceEvents(double duration) {
     unsigned count, limit;
     atomic_uint errors;
     __weak NSPanel *window;
+    double minimumDuration;
     unsigned refreshes;
     unsigned occluded;
 }
@@ -129,6 +130,11 @@ static void serviceEvents(double duration) {
     s->quads = draw(context,index,instances[slot].contents,Capacity);
     s->cpu = (clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)-cpu)*1e-9;
     s->encode = CACurrentMediaTime()-begin;
+    if (!s->quads || s->quads>Capacity) {
+        atomic_fetch_add(&errors,1);
+        dispatch_semaphore_signal(ready[slot]);
+        return;
+    }
     id<MTLCommandBuffer> cmd = [queue commandBuffer];
     pass.colorAttachments[0].texture = drawable ? drawable.texture : targets[slot];
     id<MTLRenderCommandEncoder> encoder = [cmd renderCommandEncoderWithDescriptor:pass];
@@ -162,9 +168,7 @@ static void serviceEvents(double duration) {
             s->presented = d.presentedTime;
             dispatch_group_leave(self->shown);
         }];
-        // Pace relative to the last real presentation. This avoids queueing
-        // multiple swaps for the same refresh after a delayed drawable.
-        [cmd presentDrawable:drawable afterMinimumDuration:period];
+        [cmd presentDrawable:drawable afterMinimumDuration:minimumDuration];
     }
     [cmd commit];
     s->submit = CACurrentMediaTime()-begin;
@@ -218,7 +222,7 @@ static void serviceEvents(double duration) {
             uint64_t start = mach_absolute_time();
             double origin = CACurrentMediaTime();
             double stop = origin+self->limit*period*1.5+2;
-            while (self->count < self->limit) @autoreleasepool {
+            while (self->count < self->limit && !atomic_load(&self->errors)) @autoreleasepool {
                 unsigned index = self->count;
                 Sample *sample = self->samples + index;
                 id<CAMetalDrawable> drawable = nil;
@@ -258,13 +262,24 @@ static void serviceEvents(double duration) {
     if (display) {
         NSScreen *screen = [NSScreen mainScreen];
         if (!screen) return 2;
+        // The panel's actual refresh interval can be a few microseconds
+        // shorter than nominal. A full nominal minimum can exclude the
+        // next vblank. Allow 0.1 ms for phase jitter only where display
+        // sync already caps delivery at 120 Hz. Deadlines stay at 1/120 s.
+        minimumDuration = screen.maximumFramesPerSecond == 120 ? period-0.0001 : period;
+        printf("Minimum presentation interval %.4f ms\n",minimumDuration*1000);
         CGFloat scale = screen.backingScaleFactor;
         printf("Screen %s   maximum %ld Hz\n", screen.localizedName.UTF8String,(long)screen.maximumFramesPerSecond);
         NSRect bounds = NSMakeRect(0,0,Width/scale,Height/scale);
-        NSPanel *panel = [[NSPanel alloc] initWithContentRect:bounds styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskNonactivatingPanel backing:NSBackingStoreBuffered defer:NO screen:screen];
+        NSPanel *panel = [[NSPanel alloc] initWithContentRect:bounds styleMask:NSWindowStyleMaskBorderless|NSWindowStyleMaskNonactivatingPanel backing:NSBackingStoreBuffered defer:NO screen:screen];
         window = panel;
         panel.level = NSFloatingWindowLevel;
         panel.title = @"Laidout   /   Metal   /   120 Hz";
+        // The first instance fills the drawable. No window chrome, shadow
+        // or alpha blending with the desktop is needed for a text surface.
+        panel.opaque = YES;
+        panel.hasShadow = NO;
+        panel.animationBehavior = NSWindowAnimationBehaviorNone;
         panel.releasedWhenClosed = NO;
         panel.hidesOnDeactivate = NO;
         panel.ignoresMouseEvents = YES;
@@ -272,6 +287,8 @@ static void serviceEvents(double duration) {
         layer.device = gpu;
         layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
         layer.framebufferOnly = YES;
+        layer.opaque = YES;
+        layer.presentsWithTransaction = NO;
         layer.displaySyncEnabled = YES;
         // Keep a spare instance buffer but avoid queueing a third frame of
         // stale input. Acquire the drawable before sampling the scene.
@@ -307,13 +324,17 @@ static void serviceEvents(double duration) {
         [link invalidate];
         dispatch_group_wait(completed,DISPATCH_TIME_FOREVER);
         [panel close];
-        if (pending || count!=limit) {
+        if (!refreshes || pending || count!=limit) {
             fprintf(stderr,"Incomplete presentation %u/%u, callbacks pending %ld\n",count,limit,pending);
             return 2;
         }
     } else {
         [self produce:nil];
         dispatch_group_wait(completed,DISPATCH_TIME_FOREVER);
+    }
+    if (errors || count!=limit) {
+        fprintf(stderr,"Metal draw failed or exceeded workspace at %u/%u\n",count,limit);
+        return 2;
     }
     return [self report:display];
 }
@@ -324,28 +345,39 @@ static void serviceEvents(double duration) {
     if (!values) return 2;
     Sample *p=samples+Warmup;
     size_t quads=0;
-    double first=0, last=0;
-    unsigned intervals=0;
+    // Include the transition into the first measured frame. An omitted
+    // anchor or an out-of-order presentation must fail the whole run.
+    double first=display ? samples[Warmup-1].presented : 0;
+    double last=first;
+    unsigned intervals=0, shortIntervals=0, readyBeforePrevious=0;
+    if (display && !(first>0)) {
+        fprintf(stderr,"Missing presentation at end of warmup\n");
+        free(values);
+        return 2;
+    }
     const char *path=getenv("LAIDOUT_FRAME_CSV");
     FILE *log=path ? fopen(path,"w") : NULL;
     if (path && !log) { perror("frame CSV"); free(values); return 2; }
-    if (log) fprintf(log,"frame,instances,thread_cpu_s,encode_s,submit_s,gpu_start_s,gpu_end_s,target_s,due_s,presented_s,wake_s,begin_s,requested_s\n");
+    if (log) fprintf(log,"frame,instances,thread_cpu_s,encode_s,submit_s,gpu_start_s,gpu_end_s,target_s,due_s,presented_s,wake_s,begin_s,requested_s,previous_presented_s\n");
     for (unsigned i=0;i<n;i++) {
         Sample *s=&p[i];
-        if (log) fprintf(log,"%u,%zu,%.9f,%.9f,%.9f,%.9f,%.9f,%.9f,%.9f,%.9f,%.9f,%.9f,%.9f\n",i,s->quads,s->cpu,s->encode,s->submit,s->start,s->end,s->target,s->due,s->presented,s->wake,s->begin,s->requested);
+        if (log) fprintf(log,"%u,%zu,%.9f,%.9f,%.9f,%.9f,%.9f,%.9f,%.9f,%.9f,%.9f,%.9f,%.9f,%.9f\n",i,s->quads,s->cpu,s->encode,s->submit,s->start,s->end,s->target,s->due,s->presented,s->wake,s->begin,s->requested,last);
         quads+=s->quads;
         if (s->end>s->due) late++;
         if (s->end>s->target) lateTarget++;
         if (s->submit>period) over++;
         if (display) {
-            if (s->presented<=last) omitted++;
+            if (!(s->presented>last) || s->presented<s->end) omitted++;
             else {
-                if (last>0) {
-                    if (s->presented-last>period*1.5) gaps++;
-                } else first=s->presented;
+                double delta = s->presented-last;
+                if (delta>period*1.5) {
+                    gaps++;
+                    if (s->end<=last) readyBeforePrevious++;
+                }
+                if (delta<period*0.5) shortIntervals++;
                 last=s->presented;
             }
-            if (i && s->target-p[i-1].target>period*1.5) targetGaps++;
+            if (s->target-(s-1)->target>period*1.5) targetGaps++;
         }
     }
     if (log) {
@@ -375,20 +407,22 @@ static void serviceEvents(double duration) {
     double elapsed=p[n-1].end-p[0].end;
     if (display) {
         elapsed=last-first;
-        double previous=0;
+        double previous=first;
         for (unsigned i=0;i<n;i++) {
-            if (p[i].presented<=previous) continue;
-            if (previous) values[intervals++]=p[i].presented-previous;
+            if (!(p[i].presented>previous) || p[i].presented<p[i].end) continue;
+            values[intervals++]=p[i].presented-previous;
             previous=p[i].presented;
         }
         if (intervals) stats("Presentation interval",values,intervals);
+        printf("%u intervals   %u short intervals   %u gaps ready before the previous presentation\n",
+               intervals,shortIntervals,readyBeforePrevious);
         printf("%u occluded callbacks   thermal state %ld\n",occluded,(long)NSProcessInfo.processInfo.thermalState);
         printf("%u omitted   %u presentation gaps >12.5 ms   %u acquisition gaps >12.5 ms\n",omitted,gaps,targetGaps);
     }
     free(values);
     double rate=elapsed>0 ? (display ? intervals : n-1)/elapsed : 0;
     printf("%s %.3f Hz over %.3f seconds\n",display?"Displayed":"Completed",rate,elapsed);
-    return errors || occluded || omitted || gaps || late || over || lateTarget || elapsed<=0 || rate<119.5 ? 1 : 0;
+    return errors || occluded || omitted || gaps || shortIntervals || late || over || lateTarget || elapsed<=0 || rate<119.5 ? 1 : 0;
 }
 - (void)dealloc { free(samples); }
 @end

@@ -11,7 +11,6 @@
 
 use crate::paint::{BitmapFormat, Color, GlyphDraw, GlyphKey, PaintTarget, Rect};
 use crate::typography::ShapedText;
-use std::collections::HashMap;
 
 /// A failed atlas upload or batch. No automatic resizing occurs.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
@@ -27,11 +26,48 @@ pub enum AtlasError {
     Capacity(usize),
 }
 
+// A face and em size share a sparse table over the font's 16-bit glyph
+// space. A page costs 1 KiB only when populated. All four subpixel phases
+// of a glyph live together. No coordinate of a nonempty sprite can be MAX.
+const VACANT: [u32; 2] = [u32::MAX; 2];
+
+struct FaceOffsets {
+    key: (u64, u32),
+    pages: Vec<Option<Box<[u32; 256]>>>,
+    sprites: Vec<[[u32; 2]; 4]>,
+}
+
+impl FaceOffsets {
+    #[inline]
+    fn get(&self, key: GlyphKey) -> Option<[u32; 2]> {
+        let [page, slot] = key.glyph.to_be_bytes();
+        let id = self.pages.get(page as usize)?.as_ref()?[slot as usize];
+        let xy = *self.sprites.get(id as usize)?.get(key.phase as usize)?;
+        (xy != VACANT).then_some(xy)
+    }
+
+    fn insert(&mut self, key: GlyphKey, xy: [u32; 2]) {
+        let [page, slot] = key.glyph.to_be_bytes();
+        if self.pages.len() <= page as usize {
+            self.pages.resize_with(page as usize + 1, || None);
+        }
+        let ids = self.pages[page as usize].get_or_insert_with(|| Box::new([u32::MAX; 256]));
+        let id = &mut ids[slot as usize];
+        if *id == u32::MAX {
+            // At most 65,536 entries per face and size.
+            *id = self.sprites.len() as u32;
+            self.sprites.push([VACANT; 4]);
+        }
+        self.sprites[*id as usize][key.phase as usize] = xy;
+    }
+}
+
 /// One texture page of immutable premultiplied glyph sprites.
 pub struct GlyphAtlas {
     size: [u32; 2],
     pixels: Vec<Color>,
-    offsets: HashMap<GlyphKey, [u32; 2]>,
+    faces: Vec<FaceOffsets>,
+    images: usize,
     pen: [u32; 2],
     next_y: u32,
     dirty_from: u32,
@@ -52,7 +88,8 @@ impl GlyphAtlas {
         Ok(Self {
             size: [width, height],
             pixels,
-            offsets: HashMap::new(),
+            faces: Vec::new(),
+            images: 0,
             pen: [0; 2],
             next_y: 0,
             dirty_from: height,
@@ -71,7 +108,7 @@ impl GlyphAtlas {
 
     /// Number of resident images including subpixel variants.
     pub fn image_count(&self) -> usize {
-        self.offsets.len()
+        self.images
     }
 
     /// Consume the pending upload as a first row and tightly packed RGBA8
@@ -96,7 +133,9 @@ impl GlyphAtlas {
     pub fn prepare(&mut self, block: &ShapedText<'_>) -> Result<usize, AtlasError> {
         let before = self.image_count();
         block.visit_images(|key, size, format, data| {
-            if self.offsets.contains_key(&key) {
+            let face = (key.font, key.size);
+            let index = self.faces.binary_search_by_key(&face, |f| f.key);
+            if index.is_ok_and(|i| self.faces[i].get(key).is_some()) {
                 return Ok(());
             }
             let [w, h] = size;
@@ -127,7 +166,19 @@ impl GlyphAtlas {
             self.dirty_from = self.dirty_from.min(y);
             self.next_y = self.next_y.max(y + h);
             self.pen = [x + w, y];
-            self.offsets.insert(key, [x, y]);
+            let index = index.unwrap_or_else(|i| {
+                self.faces.insert(
+                    i,
+                    FaceOffsets {
+                        key: face,
+                        pages: Vec::new(),
+                        sprites: Vec::new(),
+                    },
+                );
+                i
+            });
+            self.faces[index].insert(key, [x, y]);
+            self.images += 1;
             Ok(())
         })?;
         Ok(self.image_count() - before)
@@ -136,7 +187,8 @@ impl GlyphAtlas {
     /// Begin writing caller-owned instances. No per-frame cache growth.
     pub fn batch<'a>(&'a self, output: &'a mut [Quad]) -> QuadBatch<'a> {
         QuadBatch {
-            atlas: self,
+            faces: &self.faces,
+            current: self.faces.first(),
             output,
             count: 0,
             missing: None,
@@ -162,7 +214,8 @@ pub struct Quad {
 /// A fixed-capacity writer. Always call [`Self::finish`] before submission.
 /// An incomplete batch never returns a drawable prefix.
 pub struct QuadBatch<'a> {
-    atlas: &'a GlyphAtlas,
+    faces: &'a [FaceOffsets],
+    current: Option<&'a FaceOffsets>,
     output: &'a mut [Quad],
     count: usize,
     missing: Option<GlyphKey>,
@@ -200,7 +253,15 @@ impl PaintTarget for QuadBatch<'_> {
     }
 
     fn glyph(&mut self, glyph: GlyphDraw<'_>) {
-        let Some([x, y]) = self.atlas.offsets.get(&glyph.key).copied() else {
+        let key = (glyph.key.font, glyph.key.size);
+        if self.current.is_none_or(|face| face.key != key) {
+            self.current = self
+                .faces
+                .binary_search_by_key(&key, |f| f.key)
+                .ok()
+                .map(|i| &self.faces[i]);
+        }
+        let Some([x, y]) = self.current.and_then(|face| face.get(glyph.key)) else {
             self.missing.get_or_insert(glyph.key);
             return;
         };

@@ -99,11 +99,15 @@ impl ShapedText<'_> {
                     .hit_test_with_affinity(column),
             );
         }
-        if !self.direct(line) {
+        if !self.linear && !self.direct(line) {
             return None;
         }
         let hit = line.hit_test(column);
-        let affinity = if column < hit.column || hit.byte == line.byte_range().end {
+        let bytes = line.byte_range();
+        // A click in generated hanging indentation belongs to the leading
+        // edge of this line, even at a byte shared with the previous row.
+        let affinity = if hit.byte != bytes.start && (column < hit.column || hit.byte == bytes.end)
+        {
             Affinity::Upstream
         } else {
             Affinity::Downstream
@@ -146,7 +150,14 @@ impl<T: PaintTarget> Row<'_, T> {
     ) -> Result<(), TextError> {
         let block = self.block;
         if !block.direct(line) {
-            self.draw(&line.visual(&block.bidi, scratch)?, underlay);
+            if block.linear {
+                self.draw(
+                    &line.linear_visual(0..line.clusters().len(), scratch),
+                    underlay,
+                );
+            } else {
+                self.draw(&line.visual(&block.bidi, scratch)?, underlay);
+            }
             return Ok(());
         }
         let clip = self.horizontal_clip();

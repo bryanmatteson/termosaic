@@ -56,28 +56,23 @@ struct Scene {
     slots: [VisualSlot; 256],
 }
 impl Scene {
-    fn render(&mut self, target: &mut impl PaintTarget, frame: usize) {
+    fn render(&mut self, target: &mut impl PaintTarget, frame: usize) -> Option<()> {
         if frame == 120 {
             // Publish inside the measured callback. Keep the old revision
             // alive until it can be dropped away from the frame thread.
-            let edit = self.pending.take().unwrap();
-            self.retired = Some(
-                self.doc
-                    .publish(edit)
-                    .unwrap_or_else(|_| panic!("stale edit")),
-            );
+            let edit = self.pending.take()?;
+            self.retired = Some(self.doc.publish(edit).ok()?);
         }
         let width = (984 - (frame % 640).abs_diff(320)) as u32;
         let start = (frame / 12) % (self.doc.line_count() - 40);
         let view = self
             .doc
-            .layout_window(NonZeroU32::new(width).unwrap(), start, &mut self.rows)
-            .unwrap();
+            .layout_window(NonZeroU32::new(width)?, start, &mut self.rows)?;
         let mut opts = PaintOptions::new(Rect::new(20, 0, 20 + width as i32, H as i32));
         opts.origin = [20, -2 * (frame % 12) as i32];
         let hit = view
             .hit_test([50 + (frame % 560) as i32, 255], &mut self.slots)
-            .unwrap();
+            .ok()?;
         opts.cursor = Some(Cursor {
             byte: hit.byte,
             affinity: hit.affinity,
@@ -89,7 +84,7 @@ impl Scene {
         });
         target.fill(Rect::new(0, 0, W as i32, H as i32), [19, 24, 36, 255]);
         target.fill(Rect::new(0, 0, 4, H as i32), MINT);
-        view.paint(target, &opts, &mut self.slots).unwrap();
+        view.paint(target, &opts, &mut self.slots).ok()
     }
 }
 struct Renderer {
@@ -113,8 +108,13 @@ unsafe extern "C" fn encode(
     let mut batch = state
         .atlas
         .batch(std::slice::from_raw_parts_mut(ptr, capacity));
-    state.scene.render(&mut batch, frame as usize);
-    let count = batch.finish().unwrap().len();
+    // Zero rejects the frame before encoding any commands. Never submit
+    // partial output or unwind across the native callback on exhaustion.
+    let count = state
+        .scene
+        .render(&mut batch, frame as usize)
+        .and_then(|()| batch.finish().ok())
+        .map_or(0, |quads| quads.len());
     let after = counts();
     for i in 0..3 {
         state.calls[i] += after[i] - before[i];
@@ -154,7 +154,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         fonts.add(face, 0, Variant::Regular)?;
     }
     let mut source = StyledText::default();
-    for (i, line) in include_str!("../../src/typography.rs").lines().enumerate() {
+    // A frozen input makes cross-revision performance comparisons meaningful.
+    let fixture = std::env::var_os("LAIDOUT_METAL_TEXT")
+        .map(std::fs::read_to_string)
+        .transpose()?;
+    let text = fixture
+        .as_deref()
+        .unwrap_or(include_str!("../../src/typography.rs"));
+    for (i, line) in text.lines().enumerate() {
         if i % 6 == 0 {
             source.push("       of", style(INK));
             source.push("f", style(GOLD));
@@ -192,6 +199,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         style(INK),
         source.spans(),
     )?;
+    if doc.line_count() <= 40 {
+        return Err("Metal scene requires more than 40 physical lines".into());
+    }
     let mut atlas = GlyphAtlas::new(1024, 1024)?;
     for i in 0..doc.line_count() {
         let line = doc.block(i).unwrap();
@@ -243,7 +253,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut reference = vec![[0; 4]; W * H];
     state
         .scene
-        .render(&mut Canvas::new(&mut reference, W, H).unwrap(), 0);
+        .render(&mut Canvas::new(&mut reference, W, H).unwrap(), 0)
+        .ok_or("insufficient workspace for reference frame")?;
     assert_eq!(std::mem::size_of::<Quad>(), 32);
     let pixels = state.atlas.pixels().as_ptr();
     // Native code borrows all pointers for this call only.

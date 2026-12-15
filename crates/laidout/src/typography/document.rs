@@ -319,15 +319,20 @@ impl<'o> TextDocument<'o> {
             return None;
         }
         let sections = &self.sections[first..];
+        let units = width.saturating_mul(NonZeroU32::new(64).unwrap());
         let mut count = 0;
         for section in sections {
             let block = &section.text;
-            if let Some(&slot) = block.physical.first() {
+            let paragraph = block.paragraph();
+            if let Some(slot) = block
+                .physical
+                .first()
+                .copied()
+                .or_else(|| paragraph.single_line(units, block.max_terminal_extra))
+            {
                 rows[count] = slot;
                 count += 1;
             } else {
-                let paragraph = block.paragraph();
-                let units = width.saturating_mul(NonZeroU32::new(64).unwrap());
                 for (dst, line) in rows[count..]
                     .iter_mut()
                     .zip(paragraph.lines_from(units, 0)?)
@@ -426,34 +431,82 @@ impl<'a> DocumentWindow<'a> {
         unreachable!("a window contains at least one row")
     }
 
-    /// Paint using the same cached blocks as hit testing. No re-shaping or
-    /// string reconstruction occurs during resizing or scrolling.
+    /// Paint using absolute document byte offsets. Only visible rows need
+    /// scratch. An insufficient buffer leaves the destination untouched.
+    /// All backgrounds and selections precede the ink of every block. This
+    /// preserves marks and descenders across tightly spaced physical lines.
     pub fn paint(
         &self,
         target: &mut impl PaintTarget,
         options: &PaintOptions,
         scratch: &mut [VisualSlot],
     ) -> Result<(), TextError> {
-        let required = self.visual_capacity();
-        if scratch.len() < required {
-            return Err(TextError::BufferTooSmall {
-                buffer: crate::TextBuffer::Visual,
-                capacity: scratch.len(),
-                required,
-            });
+        if options.clip.is_empty() {
+            return Ok(());
         }
-        for (start, _, y, view) in self.layouts() {
-            let mut local = options.clone();
-            local.origin[1] = local.origin[1].saturating_add(y);
-            if let Some(sel) = &mut local.selection {
-                sel.bytes =
-                    sel.bytes.start.saturating_sub(start)..sel.bytes.end.saturating_sub(start);
+        let mut local = options.clone();
+        let mut backgrounds = false;
+        let mut required = 0;
+        for (_, _, y, view) in self.layouts() {
+            local.origin[1] = options.origin[1].saturating_add(y);
+            let rows = view.visible(&local);
+            if !rows.is_empty() {
+                backgrounds |= view.block.backgrounds;
+                required = required.max(view.required(rows));
             }
-            local.cursor = options.cursor.and_then(|mut caret| {
-                caret.byte = caret.byte.checked_sub(start)?;
-                (caret.byte <= view.block.text().len()).then_some(caret)
-            });
-            view.paint(&mut OffsetTarget(target, start), &local, scratch)?;
+        }
+        check_scratch(required, scratch)?;
+
+        let mut cursor = None;
+        for underlay in [true, false] {
+            if underlay && !backgrounds && options.selection.is_none() {
+                continue;
+            }
+            for ((start, _, y, view), section) in self.layouts().zip(self.sections) {
+                let end = start + view.block.text().len();
+                if underlay
+                    && !view.block.backgrounds
+                    && options
+                        .selection
+                        .as_ref()
+                        .is_none_or(|sel| sel.bytes.start >= end || sel.bytes.end <= start)
+                {
+                    continue;
+                }
+                local.origin[1] = options.origin[1].saturating_add(y);
+                let rows = view.visible(&local);
+                if rows.is_empty() {
+                    continue;
+                }
+                if underlay {
+                    if let (Some(sel), Some(original)) = (&mut local.selection, &options.selection)
+                    {
+                        sel.bytes = original.bytes.start.saturating_sub(start)
+                            ..original.bytes.end.saturating_sub(start);
+                    }
+                } else if let Some(c) = options
+                    .cursor
+                    .filter(|c| c.byte >= start && (c.byte == end || c.byte < section.end()))
+                {
+                    // A byte inside CRLF or a multibyte terminator denotes
+                    // the preceding line end, just as in a single block.
+                    local.cursor = Some(paint::Cursor {
+                        byte: c.byte.min(end) - start,
+                        ..c
+                    });
+                    cursor = view.cursor(&rows, &local, scratch)?;
+                }
+                view.paint_layer(
+                    &mut OffsetTarget(target, start),
+                    &local,
+                    scratch,
+                    rows,
+                    underlay,
+                )?;
+            }
+        }
+        if let Some((rect, color)) = cursor {
+            fill(target, options.clip, rect, color);
         }
         Ok(())
     }

@@ -618,6 +618,7 @@ pub struct ShapedText<'s> {
     vertical_bounds: [i32; 2],
     overhang: [i32; 2],
     terminal: Vec<i32>,
+    max_terminal_extra: u32,
     physical: Vec<LineSlot>,
     reordered: Vec<OrderedRow>,
     linear: bool,
@@ -678,6 +679,7 @@ impl<'s> ShapedText<'s> {
             vertical_bounds: [0; 2],
             overhang: [1; 2],
             terminal: Vec::new(),
+            max_terminal_extra: 0,
             physical: Vec::new(),
             reordered: Vec::new(),
             linear: false,
@@ -700,6 +702,7 @@ impl<'s> ShapedText<'s> {
                 let delta =
                     (group.terminal * 64.).round() as i32 - (group.advance * 64.).round() as i32;
                 if delta != 0 {
+                    self.max_terminal_extra = self.max_terminal_extra.max(delta.max(0) as u32);
                     self.terminal.resize(self.cells.len(), 0);
                     let count = (end - start) as u32;
                     let rtl = count > 1 && self.bidi.level(group.bytes.start).unwrap() & 1 != 0;
@@ -711,7 +714,7 @@ impl<'s> ShapedText<'s> {
                 cell.group = Some(index as u32);
             }
         }
-        let mut top = 0;
+        let mut top = 0.min(self.metrics.strike).min(self.metrics.underline);
         let mut bottom = i32::try_from(self.metrics.height)
             .unwrap_or(i32::MAX)
             .max(
@@ -992,8 +995,12 @@ impl<'a> PixelLayout<'a> {
 
     /// Smallest visual buffer that works for every row of this layout.
     pub fn visual_capacity(&self) -> usize {
+        self.required(0..self.layout.line_count())
+    }
+
+    fn required(&self, rows: Range<usize>) -> usize {
         self.layout
-            .lines(0..self.layout.line_count())
+            .lines(rows)
             .map(|line| self.block.required(&line))
             .max()
             .unwrap_or(0)
@@ -1075,10 +1082,20 @@ impl<'a> PixelLayout<'a> {
         let Some(line) = self.caret_line(byte, affinity) else {
             return Ok(None);
         };
+        self.line_caret(&line, byte, affinity, scratch)
+    }
+
+    fn line_caret(
+        &self,
+        line: &TextLine<'a>,
+        byte: usize,
+        affinity: Affinity,
+        scratch: &mut [VisualSlot],
+    ) -> Result<Option<Hit>, TextError> {
         let byte = byte.min(line.byte_range().end);
-        let caret = if let Some(row) = self.block.ordered(&line) {
-            Some(row.caret(self.block, &line, byte, affinity))
-        } else if self.block.direct(&line) {
+        let caret = if let Some(row) = self.block.ordered(line) {
+            Some(row.caret(self.block, line, byte, affinity))
+        } else if self.block.linear || self.block.direct(line) {
             if byte == line.byte_range().end {
                 Some(line.boundary(line.clusters().len()))
             } else {
@@ -1088,7 +1105,7 @@ impl<'a> PixelLayout<'a> {
             line.visual(&self.block.bidi, scratch)?
                 .caret(byte, affinity)
         };
-        Ok(caret.map(|caret| self.hit(&line, caret, affinity)))
+        Ok(caret.map(|caret| self.hit(line, caret, affinity)))
     }
 
     fn visible(&self, options: &PaintOptions) -> Range<usize> {
@@ -1114,71 +1131,92 @@ impl<'a> PixelLayout<'a> {
             return Ok(());
         }
         let rows = self.visible(options);
-        let required = self
-            .layout
-            .lines(rows.clone())
-            .map(|line| self.block.required(&line))
-            .max()
-            .unwrap_or(0);
-        if required > scratch.len() {
-            return Err(TextError::BufferTooSmall {
-                buffer: crate::TextBuffer::Visual,
-                capacity: scratch.len(),
-                required,
-            });
+        check_scratch(self.required(rows.clone()), scratch)?;
+        let cursor = self.cursor(&rows, options, scratch)?;
+        if self.block.backgrounds || options.selection.is_some() {
+            self.paint_layer(target, options, scratch, rows.clone(), true)?;
         }
-        let mut cursor = None;
-        if let Some(c) = options.cursor {
-            if self
-                .caret_line(c.byte, c.affinity)
-                .is_some_and(|l| rows.contains(&l.index()))
-            {
-                if let Some(hit) = self.caret(c.byte, c.affinity, scratch)? {
-                    let left = options.origin[0].saturating_add(hit.position[0]);
-                    let y = row_y(hit.line, self.block.metrics.height, options.origin[1]);
-                    cursor = Some((
-                        Rect::new(
-                            left,
-                            y,
-                            left.saturating_add(1),
-                            y.saturating_add_unsigned(self.block.metrics.height),
-                        ),
-                        c.color,
-                    ));
-                }
-            }
-        }
-        let background = self.block.backgrounds || options.selection.is_some();
-        for underlay in [true, false] {
-            if underlay && !background {
-                continue;
-            }
-            for line in self.layout.lines(rows.clone()) {
-                if underlay && !self.block.backgrounds {
-                    let range = line.byte_range();
-                    if options.selection.as_ref().is_none_or(|sel| {
-                        sel.bytes.start >= range.end || sel.bytes.end <= range.start
-                    }) {
-                        continue;
-                    }
-                }
-                let x = self.x(&line) + i64::from(options.origin[0]) * 64;
-                let y = row_y(line.index(), self.block.metrics.height, options.origin[1]);
-                Row {
-                    target,
-                    block: self.block,
-                    options,
-                    x,
-                    y,
-                }
-                .draw_line(&line, underlay, scratch)?;
-            }
-        }
+        self.paint_layer(target, options, scratch, rows, false)?;
         if let Some((rect, color)) = cursor {
             fill(target, options.clip, rect, color);
         }
         Ok(())
     }
+
+    fn cursor(
+        &self,
+        rows: &Range<usize>,
+        options: &PaintOptions,
+        scratch: &mut [VisualSlot],
+    ) -> Result<Option<(Rect, Color)>, TextError> {
+        let Some(c) = options.cursor else {
+            return Ok(None);
+        };
+        let Some(line) = self.caret_line(c.byte, c.affinity) else {
+            return Ok(None);
+        };
+        if !rows.contains(&line.index()) {
+            return Ok(None);
+        }
+        let Some(hit) = self.line_caret(&line, c.byte, c.affinity, scratch)? else {
+            return Ok(None);
+        };
+        let left = options.origin[0].saturating_add(hit.position[0]);
+        let y = row_y(hit.line, self.block.metrics.height, options.origin[1]);
+        Ok(Some((
+            Rect::new(
+                left,
+                y,
+                left.saturating_add(1),
+                y.saturating_add_unsigned(self.block.metrics.height),
+            ),
+            c.color,
+        )))
+    }
+
+    fn paint_layer(
+        &self,
+        target: &mut impl PaintTarget,
+        options: &PaintOptions,
+        scratch: &mut [VisualSlot],
+        rows: Range<usize>,
+        underlay: bool,
+    ) -> Result<(), TextError> {
+        for line in self.layout.lines(rows) {
+            if underlay && !self.block.backgrounds {
+                let range = line.byte_range();
+                if options
+                    .selection
+                    .as_ref()
+                    .is_none_or(|sel| sel.bytes.start >= range.end || sel.bytes.end <= range.start)
+                {
+                    continue;
+                }
+            }
+            let x = self.x(&line) + i64::from(options.origin[0]) * 64;
+            let y = row_y(line.index(), self.block.metrics.height, options.origin[1]);
+            Row {
+                target,
+                block: self.block,
+                options,
+                x,
+                y,
+            }
+            .draw_line(&line, underlay, scratch)?;
+        }
+        Ok(())
+    }
+}
+
+fn check_scratch(required: usize, scratch: &[VisualSlot]) -> Result<(), TextError> {
+    if required > scratch.len() {
+        return Err(TextError::BufferTooSmall {
+            buffer: crate::TextBuffer::Visual,
+            capacity: scratch.len(),
+            required,
+        });
+    }
+    Ok(())
 }
 
 fn fill(target: &mut impl PaintTarget, clip: Rect, rect: Rect, color: Color) {
@@ -1243,68 +1281,44 @@ impl<T: PaintTarget> Row<'_, T> {
         let slots = line.clusters();
         let metrics = self.block.metrics;
         let mut decorations = false;
-        for cluster in slots.chunk_by(|a, b| self.block.cell(a).group == self.block.cell(b).group) {
-            decorations |= cluster.iter().any(|s| {
-                let style = self.block.cell(s).style;
-                style.underline || style.strikethrough
-            });
-            let Some(id) = self.block.cell(&cluster[0]).group else {
+        let mut remaining = slots;
+        while let Some((first, rest)) = remaining.split_first() {
+            let current = remaining;
+            remaining = rest;
+            let cell = block.cell(first);
+            decorations |= cell.style.underline || cell.style.strikethrough;
+            let Some(id) = cell.group else {
                 continue;
             };
-            let group = &self.block.groups[id as usize];
-            let x = self.x + i64::from(cluster[0].columns().start);
-            let y = self.y.saturating_add(metrics.baseline);
-            // Clip only at actual ink transitions *inside* one shaping
-            // cluster. Exterior bearings may extend past the advance box.
+            let group = &block.groups[id as usize];
+            let x = self.x + i64::from(first.columns().start);
+            // Ordinary graphemes need no scan for adjacent colors or glyph
+            // ownership. Only a multi-grapheme shaping group can split ink.
+            if group.bytes == first.byte_range() {
+                self.draw_group(group, x, resolved_ink(first), self.options.clip);
+                continue;
+            }
+            let n = rest
+                .iter()
+                .take_while(|slot| block.cell(slot).group == Some(id))
+                .count();
+            let cluster = &current[..=n];
+            decorations |= rest[..n].iter().any(|s| {
+                let style = block.cell(s).style;
+                style.underline || style.strikethrough
+            });
+            remaining = &rest[n..];
+            // Exterior bearings may extend past the advance box. Clip only
+            // at a foreground transition inside the shaping group.
             for span in cluster.chunk_by(|a, b| resolved_ink(a) == resolved_ink(b)) {
-                let ink = resolved_ink(&span[0]);
                 let mut clip = self.options.clip;
-                if !std::ptr::eq(&span[0], &cluster[0]) {
+                if !std::ptr::eq(&span[0], first) {
                     clip.left = clip.left.max(self.edge(columns(span).start));
                 }
                 if !std::ptr::eq(span.last().unwrap(), cluster.last().unwrap()) {
                     clip.right = clip.right.min(self.edge(columns(span).end));
                 }
-                if clip.is_empty() || ink[3] == 0 {
-                    continue;
-                }
-                for glyph in &self.block.glyphs[group.glyphs.clone()] {
-                    let strike = &glyph.strike;
-                    let position = x + i64::from(glyph.x);
-                    let (left, phase) = if strike.images.len() == 1 {
-                        (px(position), 0)
-                    } else {
-                        let quarters = (position + 8) >> 4;
-                        (
-                            (quarters >> 2).clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
-                            (quarters & 3) as u8,
-                        )
-                    };
-                    let image = &strike.images[phase as usize];
-                    let place = image.placement;
-                    let left = left.saturating_add(place.left);
-                    let top = y.saturating_add(glyph.y).saturating_sub(place.top);
-                    let bounds = Rect::new(
-                        left,
-                        top,
-                        left.saturating_add_unsigned(place.width),
-                        top.saturating_add_unsigned(place.height),
-                    );
-                    let visible = clip.intersect(bounds);
-                    if !visible.is_empty() {
-                        self.target.glyph(GlyphDraw {
-                            key: GlyphKey {
-                                phase,
-                                ..strike.key
-                            },
-                            bytes: group.bytes.clone(),
-                            origin: [left, top],
-                            clip: visible,
-                            ink,
-                            image,
-                        });
-                    }
-                }
+                self.draw_group(group, x, resolved_ink(&span[0]), clip);
             }
         }
         if decorations {
@@ -1325,6 +1339,51 @@ impl<T: PaintTarget> Row<'_, T> {
                         );
                     }
                 }
+            }
+        }
+    }
+
+    #[inline]
+    fn draw_group(&mut self, group: &Group, x: i64, ink: Color, clip: Rect) {
+        if ink[3] == 0 || clip.is_empty() {
+            return;
+        }
+        let y = self.y.saturating_add(self.block.metrics.baseline);
+        for glyph in &self.block.glyphs[group.glyphs.clone()] {
+            let strike = &glyph.strike;
+            let position = x + i64::from(glyph.x);
+            let (left, phase) = if strike.images.len() == 1 {
+                (px(position), 0)
+            } else {
+                let quarters = (position + 8) >> 4;
+                (
+                    (quarters >> 2).clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
+                    (quarters & 3) as u8,
+                )
+            };
+            let image = &strike.images[phase as usize];
+            let place = image.placement;
+            let left = left.saturating_add(place.left);
+            let top = y.saturating_add(glyph.y).saturating_sub(place.top);
+            let bounds = Rect::new(
+                left,
+                top,
+                left.saturating_add_unsigned(place.width),
+                top.saturating_add_unsigned(place.height),
+            );
+            let visible = clip.intersect(bounds);
+            if !visible.is_empty() {
+                self.target.glyph(GlyphDraw {
+                    key: GlyphKey {
+                        phase,
+                        ..strike.key
+                    },
+                    bytes: group.bytes.clone(),
+                    origin: [left, top],
+                    clip: visible,
+                    ink,
+                    image,
+                });
             }
         }
     }

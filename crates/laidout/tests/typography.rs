@@ -836,3 +836,292 @@ fn worker_edits_share_unchanged_lines_reject_conflicts_and_update_atlas_rows() {
     doc.write_to(&mut out).unwrap();
     assert_eq!(out, "ab\r\noffice\nשלום\nxyz");
 }
+
+#[test]
+fn document_preserves_layer_order_across_overlapping_lines_and_partial_redraws() {
+    use laidout::typography::TextDocument;
+    let mut fonts = fonts();
+    let text = "gyff\nAffix\nVg";
+    let opts = TypesetOptions {
+        line_height: Some(w(14)),
+        ..options()
+    };
+    let style = Style {
+        background: Some([245, 249, 255, 255]),
+        ..ink(BLACK)
+    };
+    let spans = [StyleSpan::new(
+        6..7,
+        Style {
+            underline: true,
+            ..ink(RED)
+        },
+    )];
+    let doc = TextDocument::new(&mut fonts, text, opts, style, &spans).unwrap();
+    let whole = fonts.shape(text, opts, style, &spans).unwrap();
+    let mut slots = [LineSlot::default(); 8];
+    let view = doc.layout_window(w(256), 0, &mut slots).unwrap();
+    let mut rows = [LineSlot::default(); 8];
+    let reference = whole.layout(w(256), &mut rows).unwrap();
+    let clip = Rect::new(0, 0, 256, 96);
+    let mut paint = PaintOptions::new(clip);
+    paint.origin = [12, 20];
+    paint.selection = Some(Selection {
+        bytes: 3..12,
+        color: [30, 70, 200, 90],
+    });
+    paint.cursor = Some(Cursor {
+        byte: 0,
+        affinity: Affinity::Downstream,
+        color: BLUE,
+    });
+    let mut visual = [VisualSlot::default(); 16];
+    let mut expected = vec![[0; 4]; 256 * 96];
+    reference
+        .paint(
+            &mut Canvas::new(&mut expected, 256, 96).unwrap(),
+            &paint,
+            &mut visual,
+        )
+        .unwrap();
+    // A capital on the second row and descenders on the first row
+    // cross the same boundary. Backgrounds must never cover either.
+    assert!(expected
+        .chunks_exact(256)
+        .skip(34)
+        .take(10)
+        .flatten()
+        .any(|p| p[3] > 0 && p[0] < 80));
+    let mut actual = vec![[0; 4]; 256 * 96];
+    for tiles in [
+        &[clip][..],
+        &[
+            Rect::new(0, 0, 256, 34),
+            Rect::new(0, 34, 256, 48),
+            Rect::new(0, 48, 256, 96),
+        ][..],
+    ] {
+        actual.fill([0; 4]);
+        for tile in tiles {
+            paint.clip = *tile;
+            view.paint(
+                &mut Canvas::new(&mut actual, 256, 96).unwrap(),
+                &paint,
+                &mut visual,
+            )
+            .unwrap();
+        }
+        assert_eq!(actual.iter().zip(&expected).position(|(a, b)| a != b), None);
+        for y in 20..34 {
+            assert_eq!(actual[y * 256 + 12], BLUE);
+        }
+    }
+}
+
+#[test]
+fn document_preflights_only_visible_lines_without_partial_output() {
+    use laidout::typography::TextDocument;
+    let mut fonts = fonts();
+    let opts = TypesetOptions {
+        line_height: Some(w(90)),
+        ..options()
+    };
+    let doc = TextDocument::new(
+        &mut fonts,
+        "a\nvery_long_identifier\nז",
+        opts,
+        ink(BLACK),
+        &[],
+    )
+    .unwrap();
+    let mut rows = [LineSlot::default(); 4];
+    let view = doc.layout_window(w(720), 0, &mut rows).unwrap();
+    assert_eq!(view.visual_capacity(), 20);
+    let mut out = Commands::default();
+    let mut opts = PaintOptions::new(Rect::new(0, 0, 720, 270));
+    opts.selection = Some(Selection {
+        bytes: 0..doc.byte_len(),
+        color: RED,
+    });
+    opts.cursor = Some(Cursor {
+        byte: 4,
+        affinity: Affinity::Downstream,
+        color: BLUE,
+    });
+    let mut visual = [VisualSlot::default(); 1];
+    let err = view.paint(&mut out, &opts, &mut visual).unwrap_err();
+    assert!(matches!(
+        err,
+        TextError::BufferTooSmall {
+            required: 20,
+            buffer: TextBuffer::Visual,
+            ..
+        }
+    ));
+    assert_eq!(out, Commands::default());
+    opts.clip = Rect::new(0, 10, 720, 75);
+    view.paint(&mut out, &opts, &mut visual).unwrap();
+    assert_eq!(out.glyphs.len(), 1);
+    assert_eq!(out.glyphs[0].1, 0..1);
+    assert_eq!(out.fills.len(), 1);
+    opts.clip = Rect::new(0, 0, 0, 300);
+    view.paint(&mut out, &opts, &mut []).unwrap();
+    assert_eq!(out.glyphs.len(), 1);
+}
+
+#[test]
+fn fitting_and_wrapped_document_rows_match_full_reflow_and_visual_picking() {
+    use laidout::typography::TextDocument;
+    let mut fonts = fonts();
+    let identifier = "compile_office_identifier_".repeat(16);
+    for text in [
+        "",
+        "  AVATAR\tTo office",
+        "A\u{301}VA ",
+        "office אבג 123 مرحبا",
+        &identifier,
+    ] {
+        let doc = TextDocument::new(&mut fonts, text, options(), ink(BLACK), &[]).unwrap();
+        let block = doc.block(0).unwrap();
+        let mut full = vec![LineSlot::default(); block.paragraph().line_capacity()];
+        let mut window = full.clone();
+        let mut scratch = vec![VisualSlot::default(); text.len() + 1];
+        let mut reference = scratch.clone();
+        let wide = block
+            .layout(w(32000), &mut full)
+            .unwrap()
+            .lines()
+            .max_columns()
+            .div_ceil(64)
+            .max(2);
+        for width in [1, 59, 143, wide - 1, wide, wide + 1] {
+            let view = doc.layout_window(w(width), 0, &mut window).unwrap();
+            let layout = block.layout(w(width), &mut full).unwrap();
+            assert_eq!(view.line_count(), layout.lines().line_count());
+            let mut opts = PaintOptions::new(Rect::new(0, 0, width as i32, 256));
+            opts.selection = Some(Selection {
+                bytes: 0..text.len(),
+                color: RED,
+            });
+            let mut a = Commands::default();
+            let mut b = Commands::default();
+            view.paint(&mut a, &opts, &mut scratch).unwrap();
+            layout.paint(&mut b, &opts, &mut scratch).unwrap();
+            assert_eq!(a, b);
+            for line in layout.lines().lines(0..layout.lines().line_count()) {
+                let visual = line.visual(block.bidi(), &mut reference).unwrap();
+                let y = (line.index() as u32 * block.metrics().height) as i32;
+                for x in (0..width + 12).step_by(7) {
+                    let hit = view.hit_test([x as i32, y], &mut scratch).unwrap();
+                    assert_eq!(line.index(), hit.line);
+                    let (caret, affinity) = visual.hit_test_with_affinity(x * 64);
+                    assert_eq!(
+                        (hit.byte, hit.affinity),
+                        (caret.byte, affinity),
+                        "{text} {width} {x}"
+                    );
+                    let cursor = layout
+                        .caret(hit.byte, hit.affinity, &mut scratch)
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(cursor.position, hit.position);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn document_cursor_inside_line_breaks_matches_one_shaped_block() {
+    use laidout::typography::TextDocument;
+    let mut fonts = fonts();
+    let text = "AV\r\n\r\na\u{2028}z\u{85}b";
+    let doc = TextDocument::new(&mut fonts, text, options(), ink(BLACK), &[]).unwrap();
+    let block = fonts.shape(text, options(), ink(BLACK), &[]).unwrap();
+    let mut rows = [LineSlot::default(); 16];
+    let mut full = rows;
+    let view = doc.layout_window(w(500), 0, &mut rows).unwrap();
+    let reference = block.layout(w(500), &mut full).unwrap();
+    let mut scratch = [VisualSlot::default(); 32];
+    for byte in 0..=text.len() {
+        let mut opts = PaintOptions::new(Rect::new(0, 0, 500, 512));
+        opts.cursor = Some(Cursor {
+            byte,
+            affinity: Affinity::Downstream,
+            color: BLUE,
+        });
+        let mut a = Commands::default();
+        let mut b = Commands::default();
+        view.paint(&mut a, &opts, &mut scratch).unwrap();
+        reference.paint(&mut b, &opts, &mut scratch).unwrap();
+        assert_eq!(a.fills, b.fills, "byte {byte}");
+        assert_eq!(a.fills.len(), 1, "byte {byte}");
+    }
+}
+
+#[test]
+fn atlas_lookup_preserves_face_size_phase_and_failed_insertions() {
+    use laidout::atlas::{AtlasError, GlyphAtlas, Quad};
+    let mut a = fonts();
+    let mut b = fonts();
+    let source = "AVATAR ff";
+    let small = a
+        .shape(
+            source,
+            TypesetOptions {
+                size: 14.,
+                ..options()
+            },
+            ink(BLACK),
+            &[],
+        )
+        .unwrap();
+    let large = a.shape(source, options(), ink(BLACK), &[]).unwrap();
+    let other = b.shape(source, options(), ink(BLACK), &[]).unwrap();
+    let mut atlas = GlyphAtlas::new(512, 512).unwrap();
+    let mut out = [Quad::default(); 64];
+    let render = |block: &ShapedText<'_>, atlas: &GlyphAtlas, out: &mut [Quad]| {
+        let mut batch = atlas.batch(out);
+        block
+            .layout(w(500), &mut [LineSlot::default()])
+            .unwrap()
+            .paint(
+                &mut batch,
+                &PaintOptions::new(Rect::new(0, 0, 500, 120)),
+                &mut [VisualSlot::default(); 16],
+            )
+            .unwrap();
+        batch.finish().map(|quads| quads.to_vec())
+    };
+    let count = atlas.prepare(&other).unwrap();
+    let saved = render(&other, &atlas, &mut out).unwrap();
+    assert!(matches!(
+        render(&large, &atlas, &mut out),
+        Err(AtlasError::Missing(_))
+    ));
+    assert_eq!(atlas.prepare(&large), Ok(count));
+    let second = render(&large, &atlas, &mut out).unwrap();
+    assert_ne!(saved[0].uv, second[0].uv);
+    assert!(matches!(
+        render(&small, &atlas, &mut out),
+        Err(AtlasError::Missing(_))
+    ));
+    assert!(atlas.prepare(&small).unwrap() > 0);
+    assert_eq!(render(&other, &atlas, &mut out).unwrap(), saved);
+    assert_eq!(render(&large, &atlas, &mut out).unwrap(), second);
+    assert_ne!(
+        render(&small, &atlas, &mut out).unwrap()[0].uv,
+        second[0].uv
+    );
+
+    let mut tiny = GlyphAtlas::new(40, 40).unwrap();
+    assert_eq!(tiny.prepare(&large), Err(AtlasError::Full));
+    let partial = tiny.image_count();
+    assert!(partial > 0 && partial < count);
+    assert!(matches!(
+        render(&large, &tiny, &mut out),
+        Err(AtlasError::Missing(_))
+    ));
+    assert_eq!(tiny.prepare(&large), Err(AtlasError::Full));
+    assert_eq!(tiny.image_count(), partial);
+}

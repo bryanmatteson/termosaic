@@ -154,6 +154,10 @@ the current text.
 Call `doc.layout_window(width, first_physical_line, &mut rows)` each frame.
 The row slice limits reflow. The view paints and picks in local pixels with
 document-relative byte offsets for selection, the cursor and glyph draws.
+Fitting lines reuse their measured width. Painting checks scratch space for
+visible rows before emitting commands, draws backgrounds and selections
+across the window, then ink and finally the cursor. This keeps overlapping
+marks visible even with tight line spacing.
 For horizontal scrolling, `NoWrap` retains line indexes and the visual order
 of long mixed-direction lines. Ordinary long lines use indexed advances and
 a bounded scratch buffer. Size that buffer with `visual_capacity()` because
@@ -190,20 +194,25 @@ host and the driver are outside the counter. Both modes use a dedicated
 producer that requests a preemptible 1 ms CPU slice and falls back to
 interactive scheduling if the request fails. Set `LAIDOUT_FRAME_CSV` to
 save per-frame timestamps including drawable requests, buffer availability,
-submission, GPU execution and presentation.
+submission, GPU execution and presentation. Set `LAIDOUT_METAL_TEXT` to the
+same UTF-8 source file across revisions to compare identical workloads.
+Use a Rust source file of at least 41 lines covered by the supplied fonts.
 
 The offscreen test keeps the main event loop active without opening a window.
 Its producer uses three reusable buffers and absolute 120 Hz wake times.
 A single completion more than one period after the scheduled start fails
 the run.
 
-Display mode opens a temporary panel. An AppKit display link requests 120 Hz
+Display mode opens a temporary opaque, borderless panel. An AppKit display link requests 120 Hz
 and monitors visibility. A single worker acquires one of two drawables
 before sampling the current scene. Metal schedules each frame relative
-to the previous presentation. The host measures drawable wait time and
-the delay from GPU completion to actual presentation. Missing frames,
-presentation gaps over 12.5 ms, occlusion or GPU completion more than one
-period after drawable acquisition fail the run. Results depend on the
+to the previous presentation. On a 120 Hz screen the scheduling request
+allows 0.1 ms for refresh variation. The GPU budget remains 1/120 s.
+The host measures drawable wait time and the delay from GPU completion
+to presentation. It checks every presentation interval, starting with the
+transition out of warmup. A missing or out-of-order frame, an interval
+outside half to one and a half periods, occlusion or GPU completion more
+than one period after acquisition fails the run. Results depend on the
 hardware, refresh policy and system load. Both modes report CPU, submission
 and GPU times separately.
 
