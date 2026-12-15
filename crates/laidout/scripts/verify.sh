@@ -5,11 +5,11 @@ cd "$(dirname -- "${BASH_SOURCE[0]}")/.."
 
 export RUST_TEST_THREADS=1
 
+out=${CARGO_TARGET_DIR:-target}/metal
+mkdir -p "$out"
+cc -std=c11 -Wall -Wextra -Werror tests/metal_cadence.c -o "$out/cadence-test"
+"$out/cadence-test"
 if [[ $(uname -s) == Darwin ]]; then
-  out=${CARGO_TARGET_DIR:-target}/metal
-  mkdir -p "$out"
-  clang -std=c11 -Wall -Wextra -Werror tests/metal_cadence.c -o "$out/cadence-test"
-  "$out/cadence-test"
   clang -fsyntax-only -fobjc-arc -fblocks -mmacosx-version-min=14.0 -Wall -Wextra -Werror examples/metal/host.m
 fi
 

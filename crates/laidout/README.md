@@ -182,7 +182,7 @@ Run these from the checkout with the bundled test fonts and Apple Color Emoji.
 ```sh
 ./scripts/run-metal.sh offscreen 3600
 ./scripts/run-metal.sh display 3600
-LAIDOUT_FRAME_CSV=fullscreen.csv ./scripts/run-metal.sh fullscreen 36000
+LAIDOUT_FRAME_CSV=frames.csv LAIDOUT_DISPLAY_CSV=display.csv ./scripts/run-metal.sh display 36001
 ```
 
 All three modes run in an AppKit desktop session. They compare a 1024 × 768
@@ -205,11 +205,21 @@ A single completion more than one period after the scheduled start fails
 the run.
 
 The `display` mode opens a nonactivating panel on the shared desktop.
+It stays visible across Spaces without taking keyboard or mouse focus.
 It acquires one of two drawables before sampling the scene and asks Metal
 to hold the previous frame for at least 1/120 s. Desktop composition can
 delay a ready frame. Use `offscreen` to isolate frame production.
 
-Use `fullscreen` for a sustained on-screen test. It activates a normal
+The last command above measures just over five minutes at 120 Hz.
+Check the elapsed time as well as the exit code. The frame CSV records
+Metal drawable IDs, presentation times and callback receipt times.
+For a visible run, optionally set `LAIDOUT_DISPLAY_CSV` to a separate
+path to record display-link pulses and AppKit visibility transitions.
+Each row includes the most recent framebuffer update observed on the
+main thread. Both files are written after measurement. A framebuffer
+update can include other windows, so only Metal presentations count.
+
+The optional `fullscreen` mode activates a normal
 macOS full-screen window. Escape cancels the run. An opaque Metal layer
 fills the backing surface, with the scene centered at an integer scale.
 The readback checks every backing pixel, including the margins. On Apple
@@ -233,7 +243,10 @@ frame, an interval more than a quarter period from 8.333 ms, occlusion
 or GPU completion more than one period after drawable acquisition fails
 the run. This catches half-period steps on adaptive displays. The host
 also reports how many late frames had finished on the GPU before the
-preceding presentation. Results depend on the screen, refresh policy
+preceding presentation. It counts zero-time callbacks as skipped drawables
+and measures the next interval from the last successful presentation.
+Skipped draws can account for a long interval, so adding the two counts
+would overstate the loss. Results depend on the screen, refresh policy
 and system load.
 
 ### Unicode reference checks

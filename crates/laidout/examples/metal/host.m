@@ -17,7 +17,12 @@ typedef size_t (*Draw)(void *, unsigned, void *, size_t);
 typedef struct {
     double requested, wake, begin, cpu, encode, submit, start, end, presented, due, target, deadline, notified;
     size_t quads;
+    NSUInteger drawableID;
 } Sample;
+typedef struct {
+    double observed, framebuffer, timestamp, target;
+    BOOL visible, transition;
+} DisplaySample;
 
 static NSString *shader =
 @"#include <metal_stdlib>\n"
@@ -90,7 +95,10 @@ static MTLViewport viewport(NSUInteger width, NSUInteger height) {
     BOOL entered, exited;
     atomic_bool canceled;
     unsigned refreshes;
-    unsigned occluded;
+    unsigned occluded, occlusions;
+    BOOL monitoring;
+    DisplaySample *displaySamples;
+    unsigned displayCount, displayCapacity;
 }
 @end
 
@@ -190,6 +198,7 @@ static MTLViewport viewport(NSUInteger width, NSUInteger height) {
         dispatch_group_leave(self->completed);
     }];
     if (drawable) {
+        s->drawableID = drawable.drawableID;
         dispatch_group_enter(shown);
         [drawable addPresentedHandler:^(id<MTLDrawable> d){
             s->presented = d.presentedTime;
@@ -210,9 +219,45 @@ static MTLViewport viewport(NSUInteger width, NSUInteger height) {
     s->submit = CACurrentMediaTime()-begin;
 }
 
+// These observations belong to the main thread. A display-link pulse or a
+// framebuffer update alone cannot certify that this layer was presented.
+- (void)recordDisplay:(CADisplayLink *)link visible:(BOOL)visible {
+    if (!displaySamples) return;
+    if (displayCount==displayCapacity) {
+        atomic_fetch_add(&errors,1);
+        return;
+    }
+    displaySamples[displayCount++] = (DisplaySample){
+        CACurrentMediaTime(), window.screen.lastDisplayUpdateTimestamp,
+        link.timestamp, link.targetTimestamp, visible, link==nil
+    };
+}
+
+- (void)windowDidChangeOcclusionState:(NSNotification *)note {
+    if (!monitoring) return;
+    BOOL visible = (window.occlusionState & NSWindowOcclusionStateVisible) != 0;
+    if (!visible) occlusions++;
+    [self recordDisplay:nil visible:visible];
+}
+
 - (void)pulse:(CADisplayLink *)link {
-    if (!(window.occlusionState & NSWindowOcclusionStateVisible)) occluded++;
+    BOOL visible = (window.occlusionState & NSWindowOcclusionStateVisible) != 0;
+    if (!visible) occluded++;
+    [self recordDisplay:link visible:visible];
     refreshes++;
+}
+
+- (BOOL)writeDisplaySamples:(const char *)path {
+    FILE *log=fopen(path,"w");
+    if (!log) { perror("display CSV"); return NO; }
+    fprintf(log,"observed_s,framebuffer_s,link_s,target_s,visible,transition\n");
+    for (unsigned i=0;i<displayCount;i++) {
+        DisplaySample *s=displaySamples+i;
+        fprintf(log,"%.9f,%.9f,%.9f,%.9f,%d,%d\n",s->observed,s->framebuffer,
+                s->timestamp,s->target,s->visible,s->transition);
+    }
+    int failed=ferror(log);
+    return fclose(log)==0 && !failed;
 }
 
 - (BOOL)compare:(const unsigned char *)reference {
@@ -285,7 +330,7 @@ static MTLViewport viewport(NSUInteger width, NSUInteger height) {
 - (void)drivePanelOrOffscreen:(CAMetalLayer *)layer ticks:(double)ticks until:(double)stop {
     uint64_t start = mach_absolute_time();
     double origin = CACurrentMediaTime();
-    while (count<limit && !errors) @autoreleasepool {
+    while (count<limit && !errors && !canceled) @autoreleasepool {
         unsigned index = count;
         Sample *sample = samples + index;
         id<CAMetalDrawable> drawable = nil;
@@ -420,7 +465,10 @@ static MTLViewport viewport(NSUInteger width, NSUInteger height) {
             targets[0] = nil;
         } else {
             [panel setFrameTopLeftPoint:NSMakePoint(NSMaxX(screen.visibleFrame)-bounds.size.width-16,NSMaxY(screen.visibleFrame)-16)];
-            panel.collectionBehavior = NSWindowCollectionBehaviorMoveToActiveSpace | NSWindowCollectionBehaviorFullScreenAuxiliary;
+            // The panel never takes focus. Keep its layer ordered across
+            // Space changes without depending on an activation event.
+            panel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary;
+            panel.delegate = self;
             [panel orderFrontRegardless];
         }
         [CATransaction flush];
@@ -429,6 +477,23 @@ static MTLViewport viewport(NSUInteger width, NSUInteger height) {
             serviceEvents(period);
         }
         printf("Panel visible %d  occluded %d\n",panel.visible,!(panel.occlusionState & NSWindowOcclusionStateVisible));
+        if (!(panel.occlusionState & NSWindowOcclusionStateVisible)) {
+            [panel close];
+            return 2;
+        }
+        const char *displayPath=getenv("LAIDOUT_DISPLAY_CSV");
+        if (displayPath) {
+            const char *framePath=getenv("LAIDOUT_FRAME_CSV");
+            if (framePath && !strcmp(framePath,displayPath)) {
+                fprintf(stderr,"Use distinct frame and display CSV paths\n");
+                [panel close];
+                return 2;
+            }
+            displayCapacity=2*limit+1024;
+            displaySamples=calloc(displayCapacity,sizeof(DisplaySample));
+            if (!displaySamples) { [panel close]; return 2; }
+        }
+        monitoring=YES;
         // The window link requests the refresh rate and observes visibility.
         // Its callback is not a frame clock. Acquire from Metal on a serial
         // producer so a delayed event-loop tick cannot drop a submission.
@@ -445,6 +510,7 @@ static MTLViewport viewport(NSUInteger width, NSUInteger height) {
         }
         long pending = dispatch_group_wait(shown,DISPATCH_TIME_NOW);
         [link invalidate];
+        monitoring=NO;
         dispatch_group_wait(completed,DISPATCH_TIME_FOREVER);
         BOOL interrupted = canceled;
         if (fullscreen && !interrupted) {
@@ -453,6 +519,7 @@ static MTLViewport viewport(NSUInteger width, NSUInteger height) {
             while (!exited && CACurrentMediaTime()<timeout) serviceEvents(period);
         }
         [panel close];
+        if (displayPath && ![self writeDisplaySamples:displayPath]) return 2;
         if (interrupted || !refreshes || pending || count!=limit) {
             fprintf(stderr,"Incomplete presentation %u/%u, callbacks pending %ld\n",count,limit,pending);
             return 2;
@@ -469,7 +536,7 @@ static MTLViewport viewport(NSUInteger width, NSUInteger height) {
 }
 
 - (int)report:(BOOL)display {
-    unsigned n=count-Warmup, late=0, lateTarget=0, gaps=0, omitted=0, over=0, targetGaps=0;
+    unsigned n=count-Warmup, late=0, lateTarget=0, over=0, targetGaps=0;
     unsigned lateCommits=0, lateDisplays=0;
     double *values=malloc(sizeof(double)*n);
     if (!values) return 2;
@@ -478,8 +545,7 @@ static MTLViewport viewport(NSUInteger width, NSUInteger height) {
     // Include the transition into the first measured frame. An omitted
     // anchor or an out-of-order presentation must fail the whole run.
     double first=display ? samples[Warmup-1].presented : 0;
-    double last=first;
-    unsigned intervals=0, shortIntervals=0, readyBeforePrevious=0;
+    Cadence cadence={.last=first};
     if (display && !(first>0 && isfinite(first) && first>=samples[Warmup-1].end)) {
         fprintf(stderr,"Missing presentation at end of warmup\n");
         free(values);
@@ -488,26 +554,17 @@ static MTLViewport viewport(NSUInteger width, NSUInteger height) {
     const char *path=getenv("LAIDOUT_FRAME_CSV");
     FILE *log=path ? fopen(path,"w") : NULL;
     if (path && !log) { perror("frame CSV"); free(values); return 2; }
-    if (log) fprintf(log,"frame,instances,thread_cpu_s,encode_s,submit_s,gpu_start_s,gpu_end_s,target_s,due_s,presented_s,wake_s,begin_s,requested_s,previous_presented_s,commit_deadline_s,presentation_callback_s\n");
+    if (log) fprintf(log,"frame,instances,thread_cpu_s,encode_s,submit_s,gpu_start_s,gpu_end_s,target_s,due_s,presented_s,wake_s,begin_s,requested_s,previous_presented_s,commit_deadline_s,presentation_callback_s,drawable_id\n");
     for (unsigned i=0;i<n;i++) {
         Sample *s=&p[i];
-        if (log) fprintf(log,"%u,%zu,%.9f,%.9f,%.9f,%.9f,%.9f,%.9f,%.9f,%.9f,%.9f,%.9f,%.9f,%.9f,%.9f,%.9f\n",i,s->quads,s->cpu,s->encode,s->submit,s->start,s->end,s->target,s->due,s->presented,s->wake,s->begin,s->requested,last,s->deadline,s->notified);
+        if (log) fprintf(log,"%u,%zu,%.9f,%.9f,%.9f,%.9f,%.9f,%.9f,%.9f,%.9f,%.9f,%.9f,%.9f,%.9f,%.9f,%.9f,%lu\n",i,s->quads,s->cpu,s->encode,s->submit,s->start,s->end,s->target,s->due,s->presented,s->wake,s->begin,s->requested,cadence.last,s->deadline,s->notified,(unsigned long)s->drawableID);
         quads+=s->quads;
         if (s->end>s->due) late++;
         if (s->end>s->target) lateTarget++;
         if (s->submit>period) over++;
         if (display) {
-            Interval interval = classify(last,s->presented,s->end);
-            if (interval==Missing) omitted++;
-            else {
-                if (interval==Late) {
-                    gaps++;
-                    if (s->end<=last) readyBeforePrevious++;
-                }
-                if (interval==Early) shortIntervals++;
-                if (mode==Fullscreen && s->presented-s->due>0.25*period) lateDisplays++;
-                last=s->presented;
-            }
+            observe(&cadence,s->presented,s->end);
+            if (mode==Fullscreen && s->presented-s->due>0.25*period) lateDisplays++;
             if (mode==Fullscreen && s->begin+s->submit>s->deadline) lateCommits++;
             if (s->target-(s-1)->target>period*1.25) targetGaps++;
         }
@@ -516,6 +573,7 @@ static MTLViewport viewport(NSUInteger width, NSUInteger height) {
         int failed = ferror(log);
         if (fclose(log) || failed) { free(values); return 2; }
     }
+    unsigned omitted=cadence.skipped+cadence.invalid;
     printf("Mean %.1f instances   %u GPU errors   %u submissions over 8.33 ms   %u GPU deadline misses\n",
            (double)quads/n,atomic_load(&errors),over,late);
     printf("%u GPU completions over 8.33 ms from %s\n",lateTarget,display ? "drawable acquisition" : "scheduled start");
@@ -545,25 +603,29 @@ static MTLViewport viewport(NSUInteger width, NSUInteger height) {
     else REPORT("Scheduled start to GPU end",p[i].end-p[i].target+period);
     double elapsed=p[n-1].end-p[0].end;
     if (display) {
-        elapsed=last-first;
+        elapsed=cadence.last-first;
+        unsigned intervals=0;
         double previous=first;
         for (unsigned i=0;i<n;i++) {
-            if (classify(previous,p[i].presented,p[i].end)==Missing) continue;
+            Interval kind=classify(previous,p[i].presented,p[i].end);
+            if (kind==Missing || kind==Skipped) continue;
             values[intervals++]=p[i].presented-previous;
             previous=p[i].presented;
         }
         if (intervals) stats("Presentation interval",values,intervals);
         printf("%u intervals   %u short intervals   %u gaps ready before the previous presentation\n",
-               intervals,shortIntervals,readyBeforePrevious);
-        printf("%u occluded callbacks   thermal state %ld\n",occluded,(long)NSProcessInfo.processInfo.thermalState);
-        printf("%u omitted   %u presentation gaps >1.25 periods   %u acquisition gaps >1.25 periods\n",omitted,gaps,targetGaps);
+               intervals,cadence.early,cadence.readyBeforePrevious);
+        printf("%u occluded callbacks   %u visibility losses   thermal state %ld\n",occluded,occlusions,(long)NSProcessInfo.processInfo.thermalState);
+        printf("%u omitted   %u presentation gaps >1.25 periods   %u acquisition gaps >1.25 periods\n",omitted,cadence.late,targetGaps);
+        printf("%u skipped   %u invalid timestamps   %u consecutive skips at most   %u gaps after skips\n",
+               cadence.skipped,cadence.invalid,cadence.longestSkipRun,cadence.gapsAfterSkips);
     }
     free(values);
-    double rate=elapsed>0 ? (display ? intervals : n-1)/elapsed : 0;
+    double rate=elapsed>0 ? (display ? cadence.intervals : n-1)/elapsed : 0;
     printf("%s %.3f Hz over %.3f seconds\n",display?"Displayed":"Completed",rate,elapsed);
-    return errors || occluded || omitted || gaps || shortIntervals || late || over || lateTarget || elapsed<=0 || rate<119.5 ? 1 : 0;
+    return errors || occluded || occlusions || omitted || cadence.late || cadence.early || late || over || lateTarget || elapsed<=0 || rate<119.5 ? 1 : 0;
 }
-- (void)dealloc { free(samples); }
+- (void)dealloc { free(displaySamples); free(samples); }
 @end
 
 int run_metal(void *context, Draw draw, const unsigned char *rgba,unsigned w,unsigned h,unsigned rows,

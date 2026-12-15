@@ -4,6 +4,11 @@ All notable changes to Laidout are documented here.
 
 ## 0.4.0 (unreleased)
 
+- Kept the Metal test panel visible across Spaces and checked visibility
+  changes between display-link callbacks. Added drawable IDs, an optional
+  display trace and separate counts for skipped draws and long intervals.
+- Matched the Unicode 17 grapheme corpus and the Rust 1.85 dependency
+  requirements on fresh builds. Tested retained frames with LF and CRLF.
 - Added full-screen Metal presentation with display-link scheduling, a
   full-resolution readback check and a wait for the last visible frame.
   Both visible modes now reject half-period changes on adaptive displays.
