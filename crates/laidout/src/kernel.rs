@@ -50,6 +50,11 @@ impl RenderOptions {
         }
     }
 
+    /// Creates options for interactive, linear-time rendering at this width.
+    pub const fn fast(width: NonZeroU32) -> Self {
+        Self::new(width).with_strategy(LayoutStrategy::Fast)
+    }
+
     /// Sets the burden charged for each newline.
     pub const fn with_newline_cost(mut self, newline_cost: u32) -> Self {
         self.newline_cost = newline_cost;
@@ -105,7 +110,7 @@ pub struct SolveStats {
     pub peak_frontier: usize,
     /// Completed exact memo entries.
     pub memo_entries: usize,
-    /// Selected-layout nodes retained by the solve.
+    /// Selected events (Fast) or plan arena records (Exact) retained by the solve.
     pub plan_nodes: usize,
 }
 
@@ -139,7 +144,7 @@ pub enum WorkspaceMode {
 #[non_exhaustive]
 /// Logical capacity retained for the Fast solver.
 pub struct FastSolveCapacity {
-    /// Fast task and result entries.
+    /// Fast traversal task entries.
     pub work_items: usize,
 }
 
@@ -260,7 +265,7 @@ impl RenderCapacity {
 #[non_exhaustive]
 /// Named logical storage resource in a [`RenderWorkspace`].
 pub enum WorkspaceResource {
-    /// Fast task and result stacks.
+    /// Fast traversal stack.
     FastWorkItems,
     /// Exact task, result, and pending stacks.
     ExactWorkItems,
@@ -280,6 +285,12 @@ pub enum WorkspaceResource {
     OutputBytes,
     /// Materialized annotation spans.
     Spans,
+    /// Line index in a renderer's retained frame buffer.
+    FrameLines,
+    /// Run positions in a renderer's retained frame buffer.
+    FrameRuns,
+    /// Annotation spans in a renderer's retained frame buffer.
+    FrameSpans,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -461,6 +472,9 @@ enum PlanKind {
     Concat,
     Annotate,
     Penalty,
+    Enter,
+    Exit,
+    Charge,
 }
 
 #[repr(C, packed)]
@@ -621,9 +635,7 @@ enum FastTaskKind {
     EvalFlat,
     EvalBroken,
     FillBoundary,
-    CompleteSeq,
     CompleteAnnotate,
-    CompletePenalty,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -645,15 +657,10 @@ enum DecodedFastTask {
     FillBoundary {
         next: NodeId,
         indent: u32,
-    },
-    CompleteSeq {
-        count: usize,
+        continuation: FitSummary,
     },
     CompleteAnnotate {
         annotation: AnnotationId,
-    },
-    CompletePenalty {
-        amount: u32,
     },
 }
 
@@ -675,28 +682,13 @@ impl FastTask {
         }
     }
 
-    fn fill_boundary(next: NodeId, indent: u32) -> Self {
+    fn fill_boundary(next: NodeId, indent: u32, continuation: FitSummary) -> Self {
         Self {
-            continuation: Self::EMPTY_CONTINUATION,
+            continuation,
             first: next.0,
             second: indent,
             kind: FastTaskKind::FillBoundary,
         }
-    }
-
-    fn complete_seq(count: usize, stats: SolveStats) -> Result<Self, RenderError> {
-        let count = u32::try_from(count).map_err(|_| RenderError::WorkspaceCapacityOverflow {
-            resource: WorkspaceResource::FastWorkItems,
-            required: Some(count as u128),
-            maximum: u32::MAX as u128,
-            stats,
-        })?;
-        Ok(Self {
-            continuation: Self::EMPTY_CONTINUATION,
-            first: count,
-            second: 0,
-            kind: FastTaskKind::CompleteSeq,
-        })
     }
 
     fn complete_annotate(annotation: AnnotationId) -> Self {
@@ -705,15 +697,6 @@ impl FastTask {
             first: annotation.0,
             second: 0,
             kind: FastTaskKind::CompleteAnnotate,
-        }
-    }
-
-    fn complete_penalty(amount: u32) -> Self {
-        Self {
-            continuation: Self::EMPTY_CONTINUATION,
-            first: amount,
-            second: 0,
-            kind: FastTaskKind::CompletePenalty,
         }
     }
 
@@ -734,16 +717,11 @@ impl FastTask {
             FastTaskKind::FillBoundary => DecodedFastTask::FillBoundary {
                 next: NodeId(self.first),
                 indent: self.second,
-            },
-            FastTaskKind::CompleteSeq => DecodedFastTask::CompleteSeq {
-                count: self.first as usize,
+                continuation: self.continuation,
             },
             FastTaskKind::CompleteAnnotate => DecodedFastTask::CompleteAnnotate {
                 annotation: AnnotationId(self.first),
             },
-            FastTaskKind::CompletePenalty => {
-                DecodedFastTask::CompletePenalty { amount: self.first }
-            }
         }
     }
 }
@@ -754,18 +732,11 @@ enum VisitWork {
     ExitAnnotation { annotation: AnnotationId },
 }
 
-#[derive(Clone, Copy, Debug)]
-struct OpenSpan {
-    annotation: AnnotationId,
-    span: SpanId,
-}
-
 /// Reusable storage for solving, visiting, and materializing layouts.
 pub struct RenderWorkspace {
     mode: WorkspaceMode,
     capacity: RenderCapacity,
     fast_work: Vec<FastTask>,
-    fast_results: Vec<PlanId>,
     exact_work: Vec<ExactTask>,
     exact_results: Vec<CandidateRange>,
     exact_pending: Vec<ScratchCandidate>,
@@ -782,7 +753,6 @@ pub struct RenderWorkspace {
     plans: Vec<PlanRecord>,
     visit_work: Vec<VisitWork>,
     annotations: Vec<AnnotationId>,
-    open_spans: Vec<OpenSpan>,
     output: Vec<u8>,
     spans: Vec<AnnotationSpan>,
 }
@@ -794,7 +764,6 @@ impl RenderWorkspace {
             mode: WorkspaceMode::Growable,
             capacity: RenderCapacity::default(),
             fast_work: Vec::new(),
-            fast_results: Vec::new(),
             exact_work: Vec::new(),
             exact_results: Vec::new(),
             exact_pending: Vec::new(),
@@ -811,7 +780,6 @@ impl RenderWorkspace {
             plans: Vec::new(),
             visit_work: Vec::new(),
             annotations: Vec::new(),
-            open_spans: Vec::new(),
             output: Vec::new(),
             spans: Vec::new(),
         }
@@ -829,12 +797,8 @@ impl RenderWorkspace {
 
         let capacity = self.capacity;
         let fast_work_items = RetainedFootprint {
-            logical_bytes: bytes(
-                capacity.fast.work_items,
-                size_of::<FastTask>() + size_of::<PlanId>(),
-            ),
-            actual_retained_bytes: bytes(self.fast_work.capacity(), size_of::<FastTask>())
-                + bytes(self.fast_results.capacity(), size_of::<PlanId>()),
+            logical_bytes: bytes(capacity.fast.work_items, size_of::<FastTask>()),
+            actual_retained_bytes: bytes(self.fast_work.capacity(), size_of::<FastTask>()),
         };
         let exact_work_items = RetainedFootprint {
             logical_bytes: bytes(
@@ -868,12 +832,8 @@ impl RenderWorkspace {
             actual_retained_bytes: bytes(self.visit_work.capacity(), size_of::<VisitWork>()),
         };
         let annotation_depth = RetainedFootprint {
-            logical_bytes: bytes(
-                capacity.visit.annotation_depth,
-                size_of::<AnnotationId>() + size_of::<OpenSpan>(),
-            ),
-            actual_retained_bytes: bytes(self.annotations.capacity(), size_of::<AnnotationId>())
-                + bytes(self.open_spans.capacity(), size_of::<OpenSpan>()),
+            logical_bytes: bytes(capacity.visit.annotation_depth, size_of::<AnnotationId>()),
+            actual_retained_bytes: bytes(self.annotations.capacity(), size_of::<AnnotationId>()),
         };
         let output_bytes = RetainedFootprint {
             logical_bytes: capacity.materialize.output_bytes as u128,
@@ -949,11 +909,6 @@ impl RenderWorkspace {
             requested.fast.work_items,
             WorkspaceResource::FastWorkItems,
         )?;
-        let fast_results = stage_vec(
-            &self.fast_results,
-            requested.fast.work_items,
-            WorkspaceResource::FastWorkItems,
-        )?;
         let exact_work = stage_vec(
             &self.exact_work,
             requested.exact.work_items,
@@ -1008,11 +963,6 @@ impl RenderWorkspace {
             requested.visit.annotation_depth,
             WorkspaceResource::AnnotationDepth,
         )?;
-        let open_spans = stage_vec(
-            &self.open_spans,
-            requested.visit.annotation_depth,
-            WorkspaceResource::AnnotationDepth,
-        )?;
         let output = stage_vec(
             &self.output,
             requested.materialize.output_bytes,
@@ -1025,7 +975,6 @@ impl RenderWorkspace {
         )?;
 
         publish_staged(&mut self.fast_work, fast_work);
-        publish_staged(&mut self.fast_results, fast_results);
         publish_staged(&mut self.exact_work, exact_work);
         publish_staged(&mut self.exact_results, exact_results);
         publish_staged(&mut self.exact_pending, exact_pending);
@@ -1039,7 +988,6 @@ impl RenderWorkspace {
         publish_staged(&mut self.plans, plans);
         publish_staged(&mut self.visit_work, visit_work);
         publish_staged(&mut self.annotations, annotations);
-        publish_staged(&mut self.open_spans, open_spans);
         publish_staged(&mut self.output, output);
         publish_staged(&mut self.spans, spans);
         self.capacity.fast.work_items =
@@ -1092,7 +1040,6 @@ impl RenderWorkspace {
     pub fn release_capacity(&mut self) {
         self.reset_operation();
         self.fast_work = Vec::new();
-        self.fast_results = Vec::new();
         self.exact_work = Vec::new();
         self.exact_results = Vec::new();
         self.exact_pending = Vec::new();
@@ -1107,7 +1054,6 @@ impl RenderWorkspace {
         self.plans = Vec::new();
         self.visit_work = Vec::new();
         self.annotations = Vec::new();
-        self.open_spans = Vec::new();
         self.output = Vec::new();
         self.spans = Vec::new();
         self.capacity = RenderCapacity::default();
@@ -1115,7 +1061,6 @@ impl RenderWorkspace {
 
     fn reset_operation(&mut self) {
         self.fast_work.clear();
-        self.fast_results.clear();
         self.exact_work.clear();
         self.exact_results.clear();
         self.exact_pending.clear();
@@ -1129,7 +1074,6 @@ impl RenderWorkspace {
         self.plans.clear();
         self.visit_work.clear();
         self.annotations.clear();
-        self.open_spans.clear();
         self.output.clear();
         self.spans.clear();
         self.memo_len = 0;
@@ -1163,7 +1107,9 @@ impl RenderWorkspace {
         }
         if required > vector.capacity() {
             vector
-                .try_reserve_exact(required - vector.len())
+                // Amortize physical growth, retaining exact logical high-water
+                // marks so fixed capacity remains independently reproducible.
+                .try_reserve(required - vector.len())
                 .map_err(|source| RenderError::WorkspaceGrowthFailed {
                     resource,
                     capacity: *logical,
@@ -1176,6 +1122,7 @@ impl RenderWorkspace {
         Ok(())
     }
 
+    #[inline]
     fn ensure_plan(&mut self, additional: usize, stats: SolveStats) -> Result<(), RenderError> {
         let required = self.plans.len().checked_add(additional).ok_or(
             RenderError::WorkspaceCapacityOverflow {
@@ -1260,6 +1207,9 @@ impl RenderWorkspace {
     fn plan(&self, id: PlanId) -> PlanNode {
         let record = self.plans[id.index()];
         match record.kind {
+            PlanKind::Enter | PlanKind::Exit | PlanKind::Charge => {
+                unreachable!("linear event in a tree")
+            }
             PlanKind::Empty => PlanNode::Empty,
             PlanKind::Text => PlanNode::Text(TextId(record.first)),
             PlanKind::Newline => PlanNode::Newline {
@@ -1407,8 +1357,13 @@ fn effective_indent(options: RenderOptions, value: u32) -> u32 {
     }
 }
 
+enum SelectedPlan {
+    Events,
+    Tree(PlanId),
+}
+
 struct SolvedCore {
-    root: PlanId,
+    plan: SelectedPlan,
     cost: ConsumerCost,
     stats: SolveStats,
     options: RenderOptions,
@@ -1462,10 +1417,7 @@ fn solve_fast<A>(
             } => {
                 increment(&mut stats, SolveCounter::WorkItems)?;
                 match data.nodes[node.index()] {
-                    PreparedNode::Empty => {
-                        let plan = workspace.commit_plan(PendingPlan::Empty, stats)?;
-                        push_fast_result(workspace, plan, stats)?;
-                    }
+                    PreparedNode::Empty => {}
                     PreparedNode::Text(text) => {
                         let prepared = &data.texts[text.index()];
                         cost = cost
@@ -1478,8 +1430,7 @@ fn solve_fast<A>(
                         column = column
                             .checked_add(prepared.display_width)
                             .ok_or(RenderError::CostDomainViolation)?;
-                        let plan = workspace.commit_plan(PendingPlan::Text(text), stats)?;
-                        push_fast_result(workspace, plan, stats)?;
+                        record_event(workspace, PlanEvent::Text(text), stats)?;
                     }
                     PreparedNode::Break(flat) => match (mode, flat) {
                         (Mode::Flat, FlatAlternative::Space) => {
@@ -1493,14 +1444,9 @@ fn solve_fast<A>(
                             column = column
                                 .checked_add(1)
                                 .ok_or(RenderError::CostDomainViolation)?;
-                            let plan =
-                                workspace.commit_plan(PendingPlan::Text(data.space_text), stats)?;
-                            push_fast_result(workspace, plan, stats)?;
+                            record_event(workspace, PlanEvent::Text(data.space_text), stats)?;
                         }
-                        (Mode::Flat, FlatAlternative::Empty) => {
-                            let plan = workspace.commit_plan(PendingPlan::Empty, stats)?;
-                            push_fast_result(workspace, plan, stats)?;
-                        }
+                        (Mode::Flat, FlatAlternative::Empty) => {}
                         (Mode::Broken, _) => emit_fast_newline(
                             workspace,
                             model,
@@ -1515,11 +1461,6 @@ fn solve_fast<A>(
                     }
                     PreparedNode::Seq(range) => {
                         let children = data.children(range);
-                        push_fast(
-                            workspace,
-                            FastTask::complete_seq(children.len(), stats)?,
-                            stats,
-                        )?;
                         let mut next = continuation;
                         for child in children.iter().rev() {
                             push_fast(
@@ -1555,21 +1496,6 @@ fn solve_fast<A>(
                     }
                     PreparedNode::Fill(range) => {
                         let children = data.children(range);
-                        let count = if children.is_empty() {
-                            0
-                        } else {
-                            children
-                                .len()
-                                .checked_mul(2)
-                                .and_then(|value| value.checked_sub(1))
-                                .ok_or(RenderError::WorkspaceCapacityOverflow {
-                                    resource: WorkspaceResource::FastWorkItems,
-                                    required: None,
-                                    maximum: usize::MAX as u128,
-                                    stats,
-                                })?
-                        };
-                        push_fast(workspace, FastTask::complete_seq(count, stats)?, stats)?;
                         if let Some(last) = children.last() {
                             push_fast(
                                 workspace,
@@ -1579,7 +1505,15 @@ fn solve_fast<A>(
                             for index in (0..children.len().saturating_sub(1)).rev() {
                                 push_fast(
                                     workspace,
-                                    FastTask::fill_boundary(children[index + 1], indent),
+                                    FastTask::fill_boundary(
+                                        children[index + 1],
+                                        indent,
+                                        if index + 2 == children.len() {
+                                            continuation
+                                        } else {
+                                            FastTask::EMPTY_CONTINUATION
+                                        },
+                                    ),
                                     stats,
                                 )?;
                                 push_fast(
@@ -1636,13 +1570,19 @@ fn solve_fast<A>(
                         } else {
                             summary.broken
                         };
-                        let selected = if fits(
-                            candidate,
-                            continuation,
-                            column,
-                            options.width.get(),
-                            &mut stats,
-                        )? {
+                        let width = options.width.get();
+                        let preferred_fits = match (mode, summary.rest) {
+                            (Mode::Broken, Some(rest)) => {
+                                increment(&mut stats, SolveCounter::FitChecks)?;
+                                column <= width
+                                    && candidate.columns <= width - column
+                                    && indent <= width
+                                    && rest.widest <= width - indent
+                                    && continuation.columns <= width - indent - rest.last
+                            }
+                            _ => fits(candidate, continuation, column, width, &mut stats)?,
+                        };
+                        let selected = if preferred_fits {
                             preferred
                         } else {
                             alternative
@@ -1654,6 +1594,7 @@ fn solve_fast<A>(
                         )?;
                     }
                     PreparedNode::Annotate { annotation, child } => {
+                        record_event(workspace, PlanEvent::Enter(annotation), stats)?;
                         push_fast(workspace, FastTask::complete_annotate(annotation), stats)?;
                         push_fast(
                             workspace,
@@ -1665,7 +1606,7 @@ fn solve_fast<A>(
                         cost = cost
                             .checked_add(model.penalty(amount))
                             .ok_or(RenderError::CostDomainViolation)?;
-                        push_fast(workspace, FastTask::complete_penalty(amount), stats)?;
+                        record_event(workspace, PlanEvent::Penalty(amount), stats)?;
                         push_fast(
                             workspace,
                             FastTask::eval(child, mode, indent, continuation),
@@ -1674,17 +1615,18 @@ fn solve_fast<A>(
                     }
                 }
             }
-            DecodedFastTask::FillBoundary { next, indent } => {
+            DecodedFastTask::FillBoundary {
+                next,
+                indent,
+                continuation,
+            } => {
                 let candidate = data.fit_summaries[next.index()].flat;
                 let after_space = column
                     .checked_add(1)
                     .ok_or(RenderError::CostDomainViolation)?;
                 if fits(
                     candidate,
-                    FitSummary {
-                        columns: 0,
-                        stop: FitStop::End,
-                    },
+                    continuation,
                     after_space,
                     options.width.get(),
                     &mut stats,
@@ -1697,39 +1639,26 @@ fn solve_fast<A>(
                         )
                         .ok_or(RenderError::CostDomainViolation)?;
                     column = after_space;
-                    let plan = workspace.commit_plan(PendingPlan::Text(data.space_text), stats)?;
-                    push_fast_result(workspace, plan, stats)?;
+                    record_event(workspace, PlanEvent::Text(data.space_text), stats)?;
                 } else {
                     emit_fast_newline(workspace, model, &mut cost, &mut column, indent, stats)?;
                 }
             }
-            DecodedFastTask::CompleteSeq { count } => complete_fast_seq(workspace, count, stats)?,
             DecodedFastTask::CompleteAnnotate { annotation } => {
-                let child = workspace
-                    .fast_results
-                    .pop()
-                    .expect("annotation child result");
-                let plan =
-                    workspace.commit_plan(PendingPlan::Annotate { annotation, child }, stats)?;
-                push_fast_result(workspace, plan, stats)?;
-            }
-            DecodedFastTask::CompletePenalty { amount } => {
-                let child = workspace.fast_results.pop().expect("penalty child result");
-                let plan = workspace.commit_plan(PendingPlan::Penalty { amount, child }, stats)?;
-                push_fast_result(workspace, plan, stats)?;
+                record_event(workspace, PlanEvent::Exit(annotation), stats)?;
             }
         }
     }
-    let root = workspace.fast_results.pop().expect("fast root result");
     stats.plan_nodes = workspace.plans.len();
     Ok(SolvedCore {
-        root,
+        plan: SelectedPlan::Events,
         cost,
         stats,
         options,
     })
 }
 
+#[inline]
 fn push_fast(
     workspace: &mut RenderWorkspace,
     task: FastTask,
@@ -1758,53 +1687,28 @@ fn push_fast(
     Ok(())
 }
 
-fn push_fast_result(
+// Fast commits decisions in paint order. Store a compact event stream in
+// the same arena as Exact plans, without a result stack or concat records.
+#[inline]
+fn record_event(
     workspace: &mut RenderWorkspace,
-    plan: PlanId,
+    event: PlanEvent,
     stats: SolveStats,
 ) -> Result<(), RenderError> {
-    let required = workspace.fast_results.len().checked_add(1).ok_or(
-        RenderError::WorkspaceCapacityOverflow {
-            resource: WorkspaceResource::FastWorkItems,
-            required: None,
-            maximum: usize::MAX as u128,
-            stats,
-        },
-    )?;
-    RenderWorkspace::ensure(
-        workspace.mode,
-        WorkspaceResource::FastWorkItems,
-        &mut workspace.capacity.fast.work_items,
-        &mut workspace.fast_results,
-        required,
-        stats,
-    )?;
-    workspace.fast_results.push(plan);
+    let (kind, first) = match event {
+        PlanEvent::Text(text) => (PlanKind::Text, text.0),
+        PlanEvent::Newline(indent) => (PlanKind::Newline, indent),
+        PlanEvent::Enter(id) => (PlanKind::Enter, id.0),
+        PlanEvent::Exit(id) => (PlanKind::Exit, id.0),
+        PlanEvent::Penalty(amount) => (PlanKind::Charge, amount),
+    };
+    workspace.ensure_plan(1, stats)?;
+    workspace.plans.push(PlanRecord {
+        first,
+        second: 0,
+        kind,
+    });
     Ok(())
-}
-
-fn complete_fast_seq(
-    workspace: &mut RenderWorkspace,
-    count: usize,
-    stats: SolveStats,
-) -> Result<(), RenderError> {
-    if count == 0 {
-        let empty = workspace.commit_plan(PendingPlan::Empty, stats)?;
-        return push_fast_result(workspace, empty, stats);
-    }
-    let start = workspace.fast_results.len() - count;
-    let mut root = workspace.fast_results[start];
-    for index in start + 1..workspace.fast_results.len() {
-        root = workspace.commit_plan(
-            PendingPlan::Concat {
-                left: root,
-                right: workspace.fast_results[index],
-            },
-            stats,
-        )?;
-    }
-    workspace.fast_results.truncate(start);
-    push_fast_result(workspace, root, stats)
 }
 
 fn emit_fast_newline(
@@ -1820,8 +1724,7 @@ fn emit_fast_newline(
         .and_then(|value| value.checked_add(model.text(0, indent)?))
         .ok_or(RenderError::CostDomainViolation)?;
     *column = indent;
-    let plan = workspace.commit_plan(PendingPlan::Newline { indent }, stats)?;
-    push_fast_result(workspace, plan, stats)
+    record_event(workspace, PlanEvent::Newline(indent), stats)
 }
 
 fn fits(
@@ -1892,7 +1795,7 @@ impl<'a, A> ExactSolver<'a, A> {
         self.stats.memo_entries = self.workspace.memo_len;
         self.stats.plan_nodes = self.workspace.plans.len();
         Ok(SolvedCore {
-            root: best.plan,
+            plan: SelectedPlan::Tree(best.plan),
             cost: best.cost,
             stats: self.stats,
             options: self.options,
@@ -3016,6 +2919,17 @@ fn memo_hash(key: MemoKey) -> u64 {
 pub struct SpanId(u32);
 
 impl SpanId {
+    pub(crate) fn from_index(index: usize, stats: SolveStats) -> Result<Self, RenderError> {
+        u32::try_from(index)
+            .map(Self)
+            .map_err(|_| RenderError::WorkspaceCapacityOverflow {
+                resource: WorkspaceResource::Spans,
+                required: Some(index as u128 + 1),
+                maximum: u32::MAX as u128,
+                stats,
+            })
+    }
+
     /// Returns the index into the result's span slice.
     pub const fn index(self) -> usize {
         self.0 as usize
@@ -3077,6 +2991,18 @@ pub trait LayoutVisitor<A> {
         text: &str,
         annotations: ActiveAnnotations<'_, A>,
     ) -> Result<(), Self::Error>;
+    /// Receives the prepared identifier and advance alongside the text.
+    /// By default this forwards to [`Self::text`]. Empty strings do not trigger
+    /// a text callback, even if a host assigned them an advance.
+    fn measured_text(
+        &mut self,
+        _id: TextId,
+        text: &str,
+        _columns: u32,
+        annotations: ActiveAnnotations<'_, A>,
+    ) -> Result<(), Self::Error> {
+        self.text(text, annotations)
+    }
     /// Receives one newline and the indentation that follows it.
     fn newline(
         &mut self,
@@ -3159,6 +3085,141 @@ pub fn solve_into<'p, 'w, A>(
     })
 }
 
+pub(crate) enum PlanEvent {
+    Text(TextId),
+    Newline(u32),
+    Enter(AnnotationId),
+    Exit(AnnotationId),
+    Penalty(u32),
+}
+
+impl PlanRecord {
+    fn event(self) -> PlanEvent {
+        match self.kind {
+            PlanKind::Text => PlanEvent::Text(TextId(self.first)),
+            PlanKind::Newline => PlanEvent::Newline(self.first),
+            PlanKind::Enter => PlanEvent::Enter(AnnotationId(self.first)),
+            PlanKind::Exit => PlanEvent::Exit(AnnotationId(self.first)),
+            PlanKind::Charge => PlanEvent::Penalty(self.first),
+            _ => unreachable!("tree record in an event stream"),
+        }
+    }
+}
+
+fn next_tree_event(
+    workspace: &mut RenderWorkspace,
+    stats: SolveStats,
+) -> Result<Option<PlanEvent>, RenderError> {
+    while let Some(work) = workspace.visit_work.pop() {
+        let event = match work {
+            VisitWork::Plan(id) => match workspace.plan(id) {
+                PlanNode::Empty => continue,
+                PlanNode::Text(id) => PlanEvent::Text(id),
+                PlanNode::Newline { indent } => PlanEvent::Newline(indent),
+                PlanNode::Concat { left, right } => {
+                    push_visit(workspace, VisitWork::Plan(right), stats)?;
+                    push_visit(workspace, VisitWork::Plan(left), stats)?;
+                    continue;
+                }
+                PlanNode::Annotate { annotation, child } => {
+                    push_visit(workspace, VisitWork::ExitAnnotation { annotation }, stats)?;
+                    push_visit(workspace, VisitWork::Plan(child), stats)?;
+                    PlanEvent::Enter(annotation)
+                }
+                PlanNode::Penalty { amount, child } => {
+                    push_visit(workspace, VisitWork::Plan(child), stats)?;
+                    PlanEvent::Penalty(amount)
+                }
+            },
+            VisitWork::ExitAnnotation { annotation } => PlanEvent::Exit(annotation),
+        };
+        return Ok(Some(event));
+    }
+    Ok(None)
+}
+
+// All outputs traverse the same selected plan, check the same cost witness,
+// and use the same bounded stacks. Dispatch is monomorphized per sink.
+fn replay<A, E>(
+    data: &PreparedData<A>,
+    workspace: &mut RenderWorkspace,
+    core: &SolvedCore,
+    mut emit: impl FnMut(&mut RenderWorkspace, PlanEvent) -> Result<(), E>,
+    error: impl Fn(RenderError) -> E,
+) -> Result<(), E> {
+    workspace.visit_work.clear();
+    workspace.annotations.clear();
+    if let SelectedPlan::Tree(root) = core.plan {
+        push_visit(workspace, VisitWork::Plan(root), core.stats).map_err(&error)?;
+    }
+    let model = PreparedConsumerCostModel::new(core.options.width.get(), core.options.newline_cost);
+    let mut cost = ConsumerCost::zero();
+    let mut column = 0u32;
+    let invalid = || error(RenderError::CostDomainViolation);
+    let mut index = 0;
+    loop {
+        let event = match core.plan {
+            SelectedPlan::Events => {
+                let Some(record) = workspace.plans.get(index) else {
+                    break;
+                };
+                index += 1;
+                record.event()
+            }
+            SelectedPlan::Tree(_) => {
+                let Some(event) = next_tree_event(workspace, core.stats).map_err(&error)? else {
+                    break;
+                };
+                event
+            }
+        };
+        match event {
+            PlanEvent::Text(id) => {
+                let advance = data.texts[id.index()].display_width;
+                cost = cost
+                    .checked_add(model.text(column, advance).ok_or_else(&invalid)?)
+                    .ok_or_else(&invalid)?;
+                column = column.checked_add(advance).ok_or_else(&invalid)?;
+            }
+            PlanEvent::Newline(indent) => {
+                cost = cost
+                    .checked_add(model.newline())
+                    .and_then(|value| value.checked_add(model.text(0, indent)?))
+                    .ok_or_else(&invalid)?;
+                column = indent;
+            }
+            PlanEvent::Penalty(amount) => {
+                cost = cost
+                    .checked_add(model.penalty(amount))
+                    .ok_or_else(&invalid)?;
+            }
+            PlanEvent::Enter(id) => push_annotation(workspace, id, core.stats).map_err(&error)?,
+            PlanEvent::Exit(id) => {
+                let popped = workspace.annotations.pop();
+                debug_assert_eq!(popped, Some(id));
+            }
+        }
+        emit(workspace, event)?;
+    }
+    if cost != core.cost {
+        return Err(error(RenderError::CostWitnessMismatch));
+    }
+    Ok(())
+}
+
+pub(crate) fn walk_plan<A>(
+    layout: LayoutRef<'_, '_, A>,
+    mut emit: impl FnMut(PlanEvent) -> Result<(), RenderError>,
+) -> Result<(), RenderError> {
+    replay(
+        &layout.prepared.0,
+        layout.workspace,
+        &layout.core,
+        |_, event| emit(event),
+        std::convert::identity,
+    )
+}
+
 #[allow(clippy::result_large_err)]
 fn visit_plan<A, V: LayoutVisitor<A>>(
     data: &PreparedData<A>,
@@ -3166,99 +3227,36 @@ fn visit_plan<A, V: LayoutVisitor<A>>(
     core: &SolvedCore,
     visitor: &mut V,
 ) -> Result<(), VisitError<V::Error>> {
-    workspace.visit_work.clear();
-    workspace.annotations.clear();
-    push_visit(workspace, VisitWork::Plan(core.root), core.stats).map_err(VisitError::Workspace)?;
-    let model = PreparedConsumerCostModel::new(core.options.width.get(), core.options.newline_cost);
-    let mut cost = ConsumerCost::zero();
-    let mut column = 0u32;
-    while let Some(work) = workspace.visit_work.pop() {
-        match work {
-            VisitWork::Plan(id) => match workspace.plan(id) {
-                PlanNode::Empty => {}
-                PlanNode::Text(text) => {
-                    let text = &data.texts[text.index()];
-                    cost = cost
-                        .checked_add(
-                            model
-                                .text(column, text.display_width)
-                                .ok_or(VisitError::Workspace(RenderError::CostDomainViolation))?,
-                        )
-                        .ok_or(VisitError::Workspace(RenderError::CostDomainViolation))?;
-                    column = column
-                        .checked_add(text.display_width)
-                        .ok_or(VisitError::Workspace(RenderError::CostDomainViolation))?;
-                    if !text.value.is_empty() {
-                        visitor
-                            .text(
-                                &text.value,
-                                ActiveAnnotations {
-                                    ids: &workspace.annotations,
-                                    data,
-                                },
-                            )
-                            .map_err(VisitError::Visitor)?;
+    replay(
+        data,
+        workspace,
+        core,
+        |workspace, event| {
+            let active = ActiveAnnotations {
+                ids: &workspace.annotations,
+                data,
+            };
+            match event {
+                PlanEvent::Text(id) => {
+                    let text = &data.texts[id.index()];
+                    if text.value.is_empty() {
+                        return Ok(());
                     }
+                    visitor.measured_text(id, &text.value, text.display_width, active)
                 }
-                PlanNode::Newline { indent } => {
-                    cost = cost
-                        .checked_add(model.newline())
-                        .and_then(|value| value.checked_add(model.text(0, indent)?))
-                        .ok_or(VisitError::Workspace(RenderError::CostDomainViolation))?;
-                    column = indent;
-                    visitor
-                        .newline(
-                            indent,
-                            ActiveAnnotations {
-                                ids: &workspace.annotations,
-                                data,
-                            },
-                        )
-                        .map_err(VisitError::Visitor)?;
+                PlanEvent::Newline(indent) => visitor.newline(indent, active),
+                PlanEvent::Enter(id) => {
+                    visitor.enter_annotation(id, &data.annotations[id.0 as usize])
                 }
-                PlanNode::Concat { left, right } => {
-                    push_visit(workspace, VisitWork::Plan(right), core.stats)
-                        .map_err(VisitError::Workspace)?;
-                    push_visit(workspace, VisitWork::Plan(left), core.stats)
-                        .map_err(VisitError::Workspace)?;
+                PlanEvent::Exit(id) => {
+                    visitor.exit_annotation(id, &data.annotations[id.0 as usize])
                 }
-                PlanNode::Annotate { annotation, child } => {
-                    visitor
-                        .enter_annotation(annotation, &data.annotations[annotation.0 as usize])
-                        .map_err(VisitError::Visitor)?;
-                    push_annotation(workspace, annotation, core.stats)
-                        .map_err(VisitError::Workspace)?;
-                    push_visit(
-                        workspace,
-                        VisitWork::ExitAnnotation { annotation },
-                        core.stats,
-                    )
-                    .map_err(VisitError::Workspace)?;
-                    push_visit(workspace, VisitWork::Plan(child), core.stats)
-                        .map_err(VisitError::Workspace)?;
-                }
-                PlanNode::Penalty { amount, child } => {
-                    cost = cost
-                        .checked_add(model.penalty(amount))
-                        .ok_or(VisitError::Workspace(RenderError::CostDomainViolation))?;
-                    visitor.penalty(amount).map_err(VisitError::Visitor)?;
-                    push_visit(workspace, VisitWork::Plan(child), core.stats)
-                        .map_err(VisitError::Workspace)?;
-                }
-            },
-            VisitWork::ExitAnnotation { annotation } => {
-                let popped = workspace.annotations.pop();
-                debug_assert_eq!(popped, Some(annotation));
-                visitor
-                    .exit_annotation(annotation, &data.annotations[annotation.0 as usize])
-                    .map_err(VisitError::Visitor)?;
+                PlanEvent::Penalty(amount) => visitor.penalty(amount),
             }
-        }
-    }
-    if cost != core.cost {
-        return Err(VisitError::Workspace(RenderError::CostWitnessMismatch));
-    }
-    Ok(())
+            .map_err(VisitError::Visitor)
+        },
+        VisitError::Workspace,
+    )
 }
 
 fn push_visit(
@@ -3399,116 +3397,65 @@ fn materialize<A>(
     workspace: &mut RenderWorkspace,
     core: &SolvedCore,
 ) -> Result<(), RenderError> {
-    workspace.visit_work.clear();
-    workspace.annotations.clear();
-    workspace.open_spans.clear();
     workspace.output.clear();
     workspace.spans.clear();
-    push_visit(workspace, VisitWork::Plan(core.root), core.stats)?;
-    let model = PreparedConsumerCostModel::new(core.options.width.get(), core.options.newline_cost);
-    let mut cost = ConsumerCost::zero();
-    let mut column = 0u32;
-    while let Some(work) = workspace.visit_work.pop() {
-        match work {
-            VisitWork::Plan(id) => match workspace.plan(id) {
-                PlanNode::Empty => {}
-                PlanNode::Text(text) => {
-                    let text = &data.texts[text.index()];
-                    cost = cost
-                        .checked_add(
-                            model
-                                .text(column, text.display_width)
-                                .ok_or(RenderError::CostDomainViolation)?,
-                        )
-                        .ok_or(RenderError::CostDomainViolation)?;
-                    column = column
-                        .checked_add(text.display_width)
-                        .ok_or(RenderError::CostDomainViolation)?;
-                    append_output(workspace, text.value.as_bytes(), core.stats)?;
+    let mut parent = None;
+    replay(
+        data,
+        workspace,
+        core,
+        |workspace, event| {
+            match event {
+                PlanEvent::Text(id) => {
+                    let text = &data.texts[id.index()].value;
+                    ensure_output(workspace, text.len(), core.stats)?;
+                    workspace.output.extend_from_slice(text.as_bytes());
                 }
-                PlanNode::Newline { indent } => {
-                    cost = cost
-                        .checked_add(model.newline())
-                        .and_then(|value| value.checked_add(model.text(0, indent)?))
-                        .ok_or(RenderError::CostDomainViolation)?;
-                    column = indent;
-                    append_output(workspace, b"\n", core.stats)?;
-                    for _ in 0..indent {
-                        append_output(workspace, b" ", core.stats)?;
-                    }
+                PlanEvent::Newline(indent) => {
+                    ensure_output(workspace, 1 + indent as usize, core.stats)?;
+                    workspace.output.push(b'\n');
+                    workspace
+                        .output
+                        .resize(workspace.output.len() + indent as usize, b' ');
                 }
-                PlanNode::Concat { left, right } => {
-                    push_visit(workspace, VisitWork::Plan(right), core.stats)?;
-                    push_visit(workspace, VisitWork::Plan(left), core.stats)?;
-                }
-                PlanNode::Annotate { annotation, child } => {
-                    let required = workspace.spans.len().checked_add(1).ok_or(
-                        RenderError::WorkspaceCapacityOverflow {
-                            resource: WorkspaceResource::Spans,
-                            required: None,
-                            maximum: u32::MAX as u128,
-                            stats: core.stats,
-                        },
-                    )?;
+                PlanEvent::Enter(annotation) => {
+                    let index = workspace.spans.len();
+                    let span = SpanId::from_index(index, core.stats)?;
                     RenderWorkspace::ensure(
                         workspace.mode,
                         WorkspaceResource::Spans,
                         &mut workspace.capacity.materialize.spans,
                         &mut workspace.spans,
-                        required,
+                        index + 1,
                         core.stats,
                     )?;
-                    let span = SpanId(u32::try_from(workspace.spans.len()).map_err(|_| {
-                        RenderError::WorkspaceCapacityOverflow {
-                            resource: WorkspaceResource::Spans,
-                            required: Some(workspace.spans.len() as u128),
-                            maximum: u32::MAX as u128,
-                            stats: core.stats,
-                        }
-                    })?);
-                    let parent = workspace.open_spans.last().map(|open| open.span);
                     workspace.spans.push(AnnotationSpan {
                         annotation,
                         range: workspace.output.len()..workspace.output.len(),
                         parent,
                     });
-                    push_open_span(workspace, OpenSpan { annotation, span }, core.stats)?;
-                    push_visit(
-                        workspace,
-                        VisitWork::ExitAnnotation { annotation },
-                        core.stats,
-                    )?;
-                    push_visit(workspace, VisitWork::Plan(child), core.stats)?;
+                    parent = Some(span);
                 }
-                PlanNode::Penalty { amount, child } => {
-                    cost = cost
-                        .checked_add(model.penalty(amount))
-                        .ok_or(RenderError::CostDomainViolation)?;
-                    push_visit(workspace, VisitWork::Plan(child), core.stats)?;
+                PlanEvent::Exit(_) => {
+                    let span =
+                        &mut workspace.spans[parent.expect("balanced annotation events").index()];
+                    span.range.end = workspace.output.len();
+                    parent = span.parent;
                 }
-            },
-            VisitWork::ExitAnnotation { annotation } => {
-                let open = workspace
-                    .open_spans
-                    .pop()
-                    .expect("open materialized annotation");
-                debug_assert_eq!(open.annotation, annotation);
-                workspace.spans[open.span.index()].range.end = workspace.output.len();
+                PlanEvent::Penalty(_) => {}
             }
-        }
-    }
-    if cost != core.cost {
-        return Err(RenderError::CostWitnessMismatch);
-    }
-    Ok(())
+            Ok(())
+        },
+        std::convert::identity,
+    )
 }
 
-fn append_output(
+fn ensure_output(
     workspace: &mut RenderWorkspace,
-    bytes: &[u8],
+    additional: usize,
     stats: SolveStats,
 ) -> Result<(), RenderError> {
-    let required = workspace.output.len().checked_add(bytes.len()).ok_or(
+    let required = workspace.output.len().checked_add(additional).ok_or(
         RenderError::WorkspaceCapacityOverflow {
             resource: WorkspaceResource::OutputBytes,
             required: None,
@@ -3523,62 +3470,7 @@ fn append_output(
         &mut workspace.output,
         required,
         stats,
-    )?;
-    workspace.output.extend_from_slice(bytes);
-    Ok(())
-}
-
-fn push_open_span(
-    workspace: &mut RenderWorkspace,
-    open: OpenSpan,
-    stats: SolveStats,
-) -> Result<(), RenderError> {
-    let required = workspace.open_spans.len().checked_add(1).ok_or(
-        RenderError::WorkspaceCapacityOverflow {
-            resource: WorkspaceResource::AnnotationDepth,
-            required: None,
-            maximum: usize::MAX as u128,
-            stats,
-        },
-    )?;
-    RenderWorkspace::ensure(
-        workspace.mode,
-        WorkspaceResource::AnnotationDepth,
-        &mut workspace.capacity.visit.annotation_depth,
-        &mut workspace.open_spans,
-        required,
-        stats,
-    )?;
-    workspace.open_spans.push(open);
-    Ok(())
-}
-
-pub(crate) fn seed_capacity(
-    bounds: crate::prepare::PreparedBounds,
-    strategy: LayoutStrategy,
-) -> RenderCapacity {
-    let mut capacity = RenderCapacity {
-        plan_nodes: bounds.single_plan_nodes_upper(),
-        visit: VisitCapacity {
-            work_items: bounds.visit_work_items(),
-            annotation_depth: bounds.annotation_depth(),
-        },
-        materialize: MaterializeCapacity {
-            output_bytes: bounds.output_bytes_upper(),
-            spans: bounds.spans_upper(),
-        },
-        ..RenderCapacity::default()
-    };
-    match strategy {
-        LayoutStrategy::Fast => capacity.fast.work_items = bounds.fast_work_items(),
-        LayoutStrategy::Exact => {
-            capacity.exact.work_items = bounds.fast_work_items();
-            capacity.exact.memo_entries = 1;
-            capacity.exact.retained_candidates = 1;
-            capacity.exact.frontier_scratch = 1;
-        }
-    }
-    capacity
+    )
 }
 
 #[cfg(test)]

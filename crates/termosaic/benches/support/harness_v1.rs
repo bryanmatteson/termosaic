@@ -354,7 +354,7 @@ fn identity(role: &str) -> Result<BTreeMap<&'static str, String>, String> {
         ("production_source", production_source_digest(role)?),
         (
             "release_contract",
-            sha256_path(Path::new("release/benchmark-contract-0.3.toml"))?,
+            sha256_path(Path::new("release/benchmark-contract-0.4.toml"))?,
         ),
         (
             "harness",
@@ -437,7 +437,7 @@ fn compare(arguments: &[String]) -> Result<(), String> {
     }
     let old = cases_by_name(&baseline)?;
     let new = cases_by_name(&candidate)?;
-    let contract_text = fs::read_to_string("release/benchmark-contract-0.3.toml")
+    let contract_text = fs::read_to_string("release/benchmark-contract-0.4.toml")
         .map_err(|error| error.to_string())?;
     let contract: toml::Value =
         toml::from_str(&contract_text).map_err(|error| error.to_string())?;
@@ -478,7 +478,7 @@ fn validate_current_evidence(baseline: &Value, candidate: &Value) -> Result<(), 
     for (key, current) in [
         (
             "release_contract_digest",
-            sha256_path(Path::new("release/benchmark-contract-0.3.toml"))?,
+            sha256_path(Path::new("release/benchmark-contract-0.4.toml"))?,
         ),
         (
             "immutable_harness_digest",

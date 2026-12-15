@@ -582,6 +582,9 @@ pub enum HumanWorkspaceResource {
     AnnotationDepth,
     OutputBytes,
     Spans,
+    FrameLines,
+    FrameRuns,
+    FrameSpans,
     AnsiBytes,
 }
 
@@ -1140,7 +1143,10 @@ fn map_workspace_resource(resource: laidout::WorkspaceResource) -> HumanWorkspac
         laidout::WorkspaceResource::AnnotationDepth => HumanWorkspaceResource::AnnotationDepth,
         laidout::WorkspaceResource::OutputBytes => HumanWorkspaceResource::OutputBytes,
         laidout::WorkspaceResource::Spans => HumanWorkspaceResource::Spans,
-        _ => unreachable!("the exact Laidout 0.3.0 resource vocabulary is pinned"),
+        laidout::WorkspaceResource::FrameLines => HumanWorkspaceResource::FrameLines,
+        laidout::WorkspaceResource::FrameRuns => HumanWorkspaceResource::FrameRuns,
+        laidout::WorkspaceResource::FrameSpans => HumanWorkspaceResource::FrameSpans,
+        _ => unreachable!("the exact Laidout 0.4.0 resource vocabulary is pinned"),
     }
 }
 
@@ -1173,7 +1179,7 @@ fn map_reserve_error(error: laidout::ReserveError) -> HumanReserveError {
             requested,
             source,
         },
-        _ => unreachable!("the exact Laidout 0.3.0 reserve-error vocabulary is pinned"),
+        _ => unreachable!("the exact Laidout 0.4.0 reserve-error vocabulary is pinned"),
     }
 }
 
@@ -1223,7 +1229,7 @@ pub(crate) fn map_render_error(error: laidout::RenderError) -> HumanLayoutError 
         },
         laidout::RenderError::CostDomainViolation => HumanLayoutError::CostDomainViolation,
         laidout::RenderError::CostWitnessMismatch => HumanLayoutError::CostWitnessMismatch,
-        _ => unreachable!("the exact Laidout 0.3.0 render-error vocabulary is pinned"),
+        _ => unreachable!("the exact Laidout 0.4.0 render-error vocabulary is pinned"),
     }
 }
 

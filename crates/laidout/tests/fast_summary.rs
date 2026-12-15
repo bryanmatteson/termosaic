@@ -90,3 +90,39 @@ fn nested_zero_width_work_has_exactly_one_fit_check_per_decision() {
         assert!(!rendered.text().contains('\n'));
     }
 }
+
+#[test]
+fn fill_leaves_room_for_the_suffix_after_its_final_child() {
+    let doc = Doc::<u32>::concat([
+        Doc::text("["),
+        Doc::fill([Doc::text("ab"), Doc::text("cd")]),
+        Doc::text("]"),
+    ]);
+    let narrow = render(&doc, fast_options(6)).unwrap();
+    assert_eq!(narrow.text(), "[ab\ncd]");
+    assert_eq!(narrow.cost().overflow(), 0);
+    assert_eq!(render(&doc, fast_options(7)).unwrap().text(), "[ab cd]");
+}
+
+proptest! {
+    #[test]
+    fn raw_text_fast_matches_independent_greedy_packing(
+        words in prop::collection::vec("[a-z]{1,10}", 1..40),
+        width in 1u32..80,
+    ) {
+        let mut lines = Vec::new();
+        let mut line = String::new();
+        for word in &words {
+            if !line.is_empty() && line.len() + 1 + word.len() > width as usize {
+                lines.push(std::mem::take(&mut line));
+            }
+            if !line.is_empty() { line.push(' '); }
+            line.push_str(word);
+        }
+        lines.push(line);
+        let doc = laidout::from_text(&words.join(" ")).unwrap();
+        let output = render(&doc,fast_options(width)).unwrap();
+        prop_assert_eq!(output.text(), lines.join("\n"));
+        prop_assert_eq!(output.stats().fit_checks, (words.len()-1) as u64);
+    }
+}

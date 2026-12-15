@@ -25,7 +25,7 @@ cargo bench --bench human_doc --all-features -- \
   compare \
   --baseline "$baseline" \
   --candidate "$candidate" \
-  --dependency-transition docs/benchmark-dependency-transition-0.3.toml
+  --dependency-transition docs/benchmark-dependency-transition-0.4.toml
 
 shasum -a 256 "$baseline" "$candidate"
 

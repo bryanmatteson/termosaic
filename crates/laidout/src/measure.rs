@@ -47,7 +47,7 @@ pub struct RetainedFootprint {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 /// Per-resource byte footprint of a render workspace.
 pub struct WorkspaceFootprint {
-    /// Fast solver stacks.
+    /// Fast traversal stack.
     pub fast_work_items: RetainedFootprint,
     /// Exact solver stacks.
     pub exact_work_items: RetainedFootprint,

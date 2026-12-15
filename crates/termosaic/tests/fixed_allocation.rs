@@ -368,3 +368,40 @@ fn every_termosaic_strict_resource_failure_is_allocation_free() {
         assert_one_less_is_allocation_free(HumanLayoutOptions::exact(), resource, reduce);
     }
 }
+
+#[test]
+fn repeated_styled_frames_reuse_dynamic_tokens_and_patched_attributes() {
+    use termosaic::{AttrValue, StyleAttr, ThemeRule, TokenId};
+    let _measurement = MEASUREMENT_LOCK
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    let token = TokenId::parse("editor.selection".to_owned()).unwrap();
+    let attr = StyleAttr::from_static("grid.fill");
+    let theme = Theme::builder("grid")
+        .patch(
+            token.clone(),
+            ThemeRule::new().with_attr(attr, AttrValue::Number(17)),
+        )
+        .unwrap()
+        .build()
+        .unwrap();
+    let doc = Doc::token_text(token, "office שלום").prepare().unwrap();
+    let mut workspace = StyledRenderWorkspace::new();
+    let width = NonZeroU16::new(40).unwrap();
+    let options = HumanLayoutOptions::fast();
+    doc.render_styled_into(width, &theme, options, &mut workspace)
+        .unwrap();
+    let clone = doc.clone();
+    let rules = theme.clone();
+    let (_, calls) = measured(|| {
+        for _ in 0..120 {
+            let lines = clone
+                .render_styled_into(width, &rules, options, &mut workspace)
+                .unwrap();
+            let run = black_box(&lines[0].runs()[0]);
+            assert_eq!(run.text(), "office שלום");
+            assert_eq!(run.style().attrs.get(attr), Some(AttrValue::Number(17)));
+        }
+    });
+    assert_eq!(calls, [0; 3]);
+}

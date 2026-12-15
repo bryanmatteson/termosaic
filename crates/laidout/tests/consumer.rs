@@ -139,23 +139,20 @@ fn visitor_replays_the_complete_structural_witness() {
     let doc = Doc::annotate(7u32, Doc::penalize(3, Doc::text("x")));
     let prepared = doc.prepare().unwrap();
     let mut workspace = RenderWorkspace::growable();
-    let layout = solve_into(
-        &prepared,
-        options(80, LayoutStrategy::Exact),
-        &mut workspace,
-    )
-    .unwrap();
-    let mut visitor = EventVisitor::default();
-    layout.visit(&mut visitor).unwrap();
-    assert_eq!(
-        visitor.0,
-        [
-            Event::Enter(7),
-            Event::Penalty(3),
-            Event::Text("x".into(), vec![7]),
-            Event::Exit(7),
-        ]
-    );
+    for strategy in [LayoutStrategy::Fast, LayoutStrategy::Exact] {
+        let layout = solve_into(&prepared, options(80, strategy), &mut workspace).unwrap();
+        let mut visitor = EventVisitor::default();
+        layout.visit(&mut visitor).unwrap();
+        assert_eq!(
+            visitor.0,
+            [
+                Event::Enter(7),
+                Event::Penalty(3),
+                Event::Text("x".into(), vec![7]),
+                Event::Exit(7),
+            ]
+        );
+    }
 }
 
 #[test]
@@ -164,4 +161,87 @@ fn concat_and_zero_penalty_are_canonical_identities() {
     assert_eq!(Doc::<u32>::concat([]), Doc::empty());
     assert_eq!(Doc::concat([value.clone()]), value);
     assert_eq!(Doc::penalize(0, value.clone()), value);
+}
+
+#[test]
+fn annotation_sweep_matches_independent_boundary_intersections() {
+    let doc = Doc::concat([
+        Doc::text("plain"),
+        Doc::annotate(
+            1,
+            Doc::concat([
+                Doc::annotate(2, Doc::annotate(3, Doc::text("界"))),
+                Doc::text("a"),
+                Doc::annotate(4, Doc::empty()),
+                Doc::text("b"),
+                Doc::annotate(5, Doc::text("c")),
+            ]),
+        ),
+        Doc::annotate(6, Doc::text("d")),
+        Doc::text("end"),
+    ]);
+    let output = render(&doc, options(20, LayoutStrategy::Fast)).unwrap();
+    let runs = output.annotated_runs();
+    assert_eq!(
+        runs.iter().map(|r| r.text).collect::<Vec<_>>(),
+        ["plain", "界", "a", "b", "c", "d", "end"]
+    );
+    for run in runs {
+        let expected = output
+            .resolved_spans()
+            .filter_map(|(span, value)| {
+                (span.range.start <= run.range.start && run.range.end <= span.range.end)
+                    .then_some(value)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(run.annotations, expected);
+    }
+}
+
+#[test]
+fn measured_visitors_can_key_draw_data_by_prepared_id_without_remeasuring() {
+    struct Measured(Vec<(usize, u32)>);
+    impl LayoutVisitor<u32> for Measured {
+        type Error = Infallible;
+        fn text(&mut self, _: &str, _: ActiveAnnotations<'_, u32>) -> Result<(), Infallible> {
+            panic!("measured handler overrides this callback");
+        }
+        fn measured_text(
+            &mut self,
+            id: laidout::TextId,
+            text: &str,
+            columns: u32,
+            annotations: ActiveAnnotations<'_, u32>,
+        ) -> Result<(), Infallible> {
+            assert_eq!(text, "x");
+            assert_eq!(annotations.innermost().unwrap().1, &7);
+            self.0.push((id.index(), columns));
+            Ok(())
+        }
+        fn newline(&mut self, _: u32, _: ActiveAnnotations<'_, u32>) -> Result<(), Infallible> {
+            Ok(())
+        }
+    }
+    let doc = Doc::annotate(
+        7,
+        Doc::concat([
+            Doc::text_with_columns("x", 6),
+            Doc::text("x"),
+            Doc::text_with_columns("x", 6),
+        ]),
+    );
+    let prepared = doc.prepare().unwrap();
+    let mut workspace = RenderWorkspace::growable();
+    for strategy in [LayoutStrategy::Fast, LayoutStrategy::Exact] {
+        let mut visitor = Measured(Vec::new());
+        solve_into(&prepared, options(10, strategy), &mut workspace)
+            .unwrap()
+            .visit(&mut visitor)
+            .unwrap();
+        assert_eq!(visitor.0.len(), 3);
+        assert_eq!(visitor.0[0], visitor.0[2]);
+        assert_ne!(visitor.0[0].0, visitor.0[1].0);
+        assert_eq!(visitor.0[0].1, 6);
+        assert_eq!(visitor.0[1].1, 1);
+    }
 }

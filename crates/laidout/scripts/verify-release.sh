@@ -10,7 +10,7 @@ fi
 
 ./scripts/verify.sh
 
-evidence_dir="$(mktemp -d "target/release-evidence.XXXXXX")"
+evidence_dir="$(mktemp -d "../../target/release-evidence.XXXXXX")"
 baseline="$evidence_dir/laidout-baseline.json"
 candidate="$evidence_dir/laidout-final.json"
 
@@ -30,7 +30,7 @@ cargo bench --bench prepared_kernel --features research -- \
   compare \
   --baseline "$baseline" \
   --candidate "$candidate" \
-  --dependency-transition docs/benchmark-dependency-transition-0.3.toml
+  --dependency-transition docs/benchmark-dependency-transition-0.4.toml
 
 shasum -a 256 "$baseline" "$candidate"
 echo "release evidence retained in $evidence_dir"

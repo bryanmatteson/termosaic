@@ -2,6 +2,63 @@
 
 All notable changes to Laidout are documented here.
 
+## 0.4.0 (unreleased)
+
+- Added shared document snapshots, worker-prepared edits, constant-time
+  publication with stale-edit rejection and incremental atlas row uploads.
+- Added break span IDs for consumers retaining non-copyable styles.
+- Measured edit publication and presentation latency in the Metal example.
+  The offscreen test now enforces the single-frame deadline.
+
+- Added editable `TextDocument` blocks with paragraph-local reshaping and
+  viewport painting in document byte coordinates.
+- Added an append-only `GlyphAtlas`, fixed-capacity GPU instance batches
+  and a Metal example with software readback comparison and presentation
+  timing. Production dependencies contain no serialization framework.
+- Corrected terminal kerning at soft wraps and caret ownership at viewport
+  boundaries. Indexed long unwrapped lines for horizontal scrolling.
+- Added pinned Unicode grapheme, line break and bidi checks. Improved breaks
+  around numbers, currency and wide opening punctuation.
+- Added optional `typography` support for reusable OpenType shaping, font
+  fallback, cached subpixel glyphs, clipped host drawing and a premultiplied
+  RGBA canvas. Pixel layouts share geometry for painting and editing.
+- Added `StyledText` for contiguous styled fragments and annotated frames,
+  full-width tab intervals, safe emergency wrapping and hit-test affinity.
+- Added visual bidi runs, disjoint selection rectangles, caret affinity and
+  shaper-controlled breaks. Host-provided levels work in the default build.
+  The optional `bidi` feature provides reusable Unicode analysis.
+- Added anchored viewport reflow with `Paragraph::lines_from`. Visible lines
+  can be streamed directly from an editor's source line index.
+- Added caller-buffered frame styling, inherited paint overrides and borrowed
+  source style spans with optional style-aware measurement. Repainting can
+  reuse the existing geometry.
+- Added caller-buffered `Paragraph` layout, source-aware caret lookup and
+  optional host-measured grapheme advances. Cluster and line slices can be
+  reused across edits without allocating.
+- Added retained `LayoutFrame` indexes, visible-range iteration, text IDs,
+  measured visitor events, and fixed-capacity frame updates.
+- Added Unicode, grapheme, and no-wrap policies. Ingestion keeps extended
+  graphemes together, normalizes Unicode line separators, and measures
+  disjoint source slices for tab stops.
+- Fixed Fast lookahead for optional whitespace, suffixes after fills, and
+  compact multiline tables. Exact costs and tie ordering are unchanged.
+- Removed worst-case output reservation from owned rendering, respected fixed
+  workspace limits, and made annotation splitting linear in spans plus output.
+
+## 0.3.1 - 2026-07-25
+
+### Changed
+
+- Updated the optional `num-bigint` research dependency to 0.5.
+- Updated the checkout and artifact-upload GitHub Actions to v7.
+- Manifest contract tests now verify feature relationships without coupling
+  them to dependency versions.
+
+### Fixed
+
+- Allocation tests now scope measurement to the active test thread, preventing
+  unrelated test-harness allocations from affecting results.
+
 ## 0.3.0 - 2026-07-25
 
 ### Added

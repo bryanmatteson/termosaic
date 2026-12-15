@@ -8,11 +8,11 @@ use crate::doc::TagId;
 
 /// Horizontal whitespace.
 pub const WHITESPACE: TagId = 1;
-/// Punctuation or another single-character symbol.
+/// Punctuation or another symbol grapheme.
 pub const SYMBOL: TagId = 2;
 /// Leading indentation.
 pub const INDENT: TagId = 3;
-/// A reflow break introduced from horizontal whitespace.
+/// A reflow break introduced during text ingestion.
 pub const NEWLINE: TagId = 4;
 /// An alphanumeric or identifier-like word.
 pub const WORD: TagId = 5;

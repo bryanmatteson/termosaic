@@ -15,10 +15,13 @@ impl NodeId {
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub(crate) struct TextId(pub(crate) u32);
+/// Dense identifier for a text and advance pair, local to one prepared document.
+/// Clones of that preparation retain the same IDs at every layout width.
+pub struct TextId(pub(crate) u32);
 
 impl TextId {
-    pub(crate) fn index(self) -> usize {
+    /// Index into a host cache built in [`PreparedDoc::texts`] order.
+    pub const fn index(self) -> usize {
         self.0 as usize
     }
 }
@@ -83,6 +86,15 @@ pub(crate) struct PreparedText {
 pub(crate) struct ModeFitSummary {
     pub(crate) flat: FitSummary,
     pub(crate) broken: FitSummary,
+    // For a fixed multiline alternative, 'broken' describes the first
+    // line. Subsequent lines restart at the incoming indentation.
+    pub(crate) rest: Option<FollowingLines>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct FollowingLines {
+    pub(crate) widest: u32,
+    pub(crate) last: u32,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -166,7 +178,7 @@ impl PreparedBounds {
     pub const fn annotation_depth(self) -> usize {
         self.annotation_depth
     }
-    /// Exact peak Fast traversal stack requirement.
+    /// Upper bound on the Fast traversal stack across layout choices.
     pub const fn fast_work_items(self) -> usize {
         self.fast_work_items
     }
@@ -296,6 +308,23 @@ impl<A> Clone for PreparedDoc<A> {
 }
 
 impl<A> PreparedDoc<A> {
+    /// Interned text, including the built-in space and unselected alternatives.
+    /// Each item contains its ID, UTF-8 text, and authoritative column advance.
+    /// Use this to populate document-local glyph caches outside a paint loop.
+    /// Include style and shaping context in the cache key when they affect glyphs.
+    pub fn texts(&self) -> impl ExactSizeIterator<Item = (TextId, &str, u32)> {
+        self.0
+            .texts
+            .iter()
+            .enumerate()
+            .map(|(i, text)| (TextId(i as u32), text.value.as_ref(), text.display_width))
+    }
+
+    /// Compare immutable preparation identity in constant time.
+    pub fn same_document(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
     /// Returns the conservative bounds computed during preparation.
     pub fn bounds(&self) -> PreparedBounds {
         self.0.bounds
@@ -422,7 +451,6 @@ impl BoundCalc {
             derivations: child.derivations,
             interpretations: checked_add(Some(1), child.interpretations),
             emissions: checked_add(child.emissions, child.derivations),
-            fast_work: checked_add(child.fast_work, Some(1)),
             ..child
         }
     }
@@ -447,7 +475,7 @@ impl BoundCalc {
                 checked_add(left.derivations, right.derivations),
             ),
             fit_checks: checked_add(Some(1), option_max(left.fit_checks, right.fit_checks)),
-            fast_work: checked_add(option_max(left.fast_work, right.fast_work), Some(1)),
+            fast_work: option_max(left.fast_work, right.fast_work),
         }
     }
 }
@@ -668,12 +696,64 @@ impl<A> Builder<A> {
                 let summary = self.summaries[child.index()];
                 (summary.flat, summary.broken)
             }
-            PreparedNode::Choice { preferred, .. } => {
+            PreparedNode::Choice {
+                preferred,
+                alternative,
+            } => {
                 let summary = self.summaries[preferred.index()];
-                (summary.flat, summary.broken)
+                // A following optional break ends lookahead. When evaluating
+                // this choice itself, Fast still probes the preferred child.
+                let fallback = self.summaries[alternative.index()].broken;
+                let broken = if fallback == FitSummary::broken() {
+                    fallback
+                } else {
+                    summary.broken
+                };
+                (summary.flat, broken)
             }
         };
-        Ok(ModeFitSummary { flat, broken })
+        let rest = if broken.stop == FitStop::HardLine {
+            self.following_lines(node)
+        } else {
+            None
+        };
+        Ok(ModeFitSummary { flat, broken, rest })
+    }
+
+    // Only claim a fixed extent when every embedded hard line retains
+    // the same indent. Nested alignment or dynamic breaks fall back to the
+    // ordinary conservative probe. In particular, this covers compact tables.
+    fn following_lines(&self, node: PreparedNode) -> Option<FollowingLines> {
+        match node {
+            PreparedNode::HardLine => Some(FollowingLines { widest: 0, last: 0 }),
+            PreparedNode::Annotate { child, .. } | PreparedNode::Penalty { child, .. } => {
+                self.summaries[child.index()].rest
+            }
+            PreparedNode::Seq(range) => {
+                let mut rest: Option<FollowingLines> = None;
+                for child in self.children(range) {
+                    let summary = self.summaries[child.index()];
+                    if let Some(lines) = &mut rest {
+                        lines.last = lines.last.checked_add(summary.broken.columns)?;
+                        lines.widest = lines.widest.max(lines.last);
+                    }
+                    match summary.broken.stop {
+                        FitStop::End => {}
+                        FitStop::Break => return None,
+                        FitStop::HardLine => {
+                            let next = summary.rest?;
+                            rest = Some(FollowingLines {
+                                widest: rest
+                                    .map_or(next.widest, |lines| lines.widest.max(next.widest)),
+                                last: next.last,
+                            });
+                        }
+                    }
+                }
+                rest
+            }
+            _ => None,
+        }
     }
 
     fn fold_summary(&self, children: &[NodeId], flat: bool) -> Result<FitSummary, PrepareError> {
@@ -743,7 +823,10 @@ impl<A> Builder<A> {
                 let mut value = BoundCalc::unary(self.bounds[child.index()]);
                 value.spans = checked_add(value.spans, Some(1));
                 value.annotation_depth = checked_add(value.annotation_depth, Some(1));
-                value.plan_nodes = checked_add(value.plan_nodes, Some(1));
+                // Only annotations retain a pending exit while the child runs.
+                value.fast_work = checked_add(value.fast_work, Some(1));
+                // Fast emits both enter and exit events. Exact wraps one child.
+                value.plan_nodes = checked_add(value.plan_nodes, Some(2));
                 value
             }
             PreparedNode::Penalty { amount, child } => {
@@ -756,7 +839,11 @@ impl<A> Builder<A> {
     }
 
     fn sequence_bound(&self, children: &[NodeId], fill: bool) -> BoundCalc {
+        if children.is_empty() {
+            return BoundCalc::leaf();
+        }
         let mut result = BoundCalc::leaf();
+        result.fast_work = Some(0);
         result.plan_nodes = Some(0);
         result.emissions = Some(0);
         for (index, child) in children.iter().enumerate() {
@@ -774,11 +861,8 @@ impl<A> Builder<A> {
             }
             result = sequence_step(result, self.bounds[child.index()]);
         }
-        result.plan_nodes = checked_add(
-            result.plan_nodes,
-            Some(children.len().saturating_sub(1) as u128),
-        );
-        result.fast_work = checked_add(result.fast_work, Some(children.len() as u128));
+        // Each sequence step allows a concat for Exact, except its first.
+        result.plan_nodes = result.plan_nodes.and_then(|n| n.checked_sub(1));
         result
     }
 
@@ -1221,7 +1305,9 @@ fn sequence_step(left: BoundCalc, right: BoundCalc) -> BoundCalc {
         interpretations,
         emissions,
         fit_checks: checked_add(left.fit_checks, right.fit_checks),
-        fast_work: checked_add(option_max(left.fast_work, right.fast_work), Some(1)),
+        // The right child sits on the stack during the entire left prefix.
+        // Its own traversal starts only once that prefix has drained.
+        fast_work: option_max(checked_add(left.fast_work, Some(1)), right.fast_work),
     }
 }
 

@@ -8,9 +8,10 @@ use std::sync::Arc;
 
 use crate::cost::ConsumerCost;
 use crate::doc::Doc;
+use crate::frame::{FrameStorage, LayoutFrame};
 use crate::kernel::{
-    render_into, seed_capacity, AnnotationSpan, RenderError, RenderOptions, RenderWorkspace,
-    ReserveError, SolveStats,
+    render_into, AnnotationSpan, FastSolveCapacity, RenderCapacity, RenderError, RenderOptions,
+    RenderWorkspace, ReserveError, SolveStats, SpanId, VisitCapacity,
 };
 use crate::prepare::PrepareError;
 
@@ -164,41 +165,48 @@ impl<A> Rendered<A> {
         }
     }
 
-    /// Split the text at annotation boundaries and resolve active annotations.
+    /// Split the text at annotation boundaries and resolve active annotations
+    /// in opening order. Work is linear in spans plus the returned data.
     pub fn annotated_runs(&self) -> Vec<AnnotatedRun<'_, A>> {
-        if self.text.is_empty() {
-            return Vec::new();
-        }
-        let mut boundaries =
-            Vec::with_capacity(self.spans.len().saturating_mul(2).saturating_add(2));
-        boundaries.push(0);
-        boundaries.push(self.text.len());
-        for span in &self.spans {
-            boundaries.push(span.range.start);
-            boundaries.push(span.range.end);
-        }
-        boundaries.sort_unstable();
-        boundaries.dedup();
-        boundaries
-            .windows(2)
-            .filter_map(|pair| {
-                let range = pair[0]..pair[1];
-                if range.is_empty() {
-                    return None;
+        let mut runs = Vec::new();
+        let mut active = Vec::new();
+        let mut parent: Option<usize> = None;
+        let mut next = 0;
+        let mut start = 0;
+        while start < self.text.len() {
+            // Spans arrive in opening order. Close siblings first and skip
+            // zero-length marks while retaining their segment boundaries.
+            while let Some(id) = parent {
+                let span = &self.spans[id];
+                if span.range.end > start {
+                    break;
                 }
-                let annotations = self
-                    .spans
-                    .iter()
-                    .filter(|span| span.range.start <= range.start && range.end <= span.range.end)
-                    .map(|span| self.annotations[span.annotation.0 as usize].as_ref())
-                    .collect();
-                Some(AnnotatedRun {
-                    text: &self.text[range.clone()],
-                    range,
-                    annotations,
-                })
-            })
-            .collect()
+                parent = span.parent.map(SpanId::index);
+                active.pop();
+            }
+            while let Some(span) = self.spans.get(next) {
+                if span.range.start != start {
+                    break;
+                }
+                if !span.range.is_empty() {
+                    parent = Some(next);
+                    active.push(self.annotations[span.annotation.0 as usize].as_ref());
+                }
+                next += 1;
+            }
+            let close = parent.map_or(self.text.len(), |id| self.spans[id].range.end);
+            let end = self
+                .spans
+                .get(next)
+                .map_or(close, |span| close.min(span.range.start));
+            runs.push(AnnotatedRun {
+                text: &self.text[start..end],
+                range: start..end,
+                annotations: active.clone(),
+            });
+            start = end;
+        }
+        runs
     }
 
     /// Consume the rendering and return only its text.
@@ -288,6 +296,7 @@ impl<A> ExactSizeIterator for OwnedResolvedSpans<'_, A> {}
 /// Reuse one renderer across documents to amortize workspace allocation.
 pub struct Renderer {
     workspace: RenderWorkspace,
+    frame_scratch: FrameStorage,
 }
 
 impl Default for Renderer {
@@ -301,12 +310,16 @@ impl Renderer {
     pub fn new() -> Self {
         Self {
             workspace: RenderWorkspace::growable(),
+            frame_scratch: FrameStorage::default(),
         }
     }
 
     /// Create a renderer that owns the supplied workspace.
     pub fn with_workspace(workspace: RenderWorkspace) -> Self {
-        Self { workspace }
+        Self {
+            workspace,
+            frame_scratch: FrameStorage::default(),
+        }
     }
 
     /// Borrow the reusable workspace.
@@ -322,6 +335,52 @@ impl Renderer {
     /// Consume the renderer and return its workspace.
     pub fn into_workspace(self) -> RenderWorkspace {
         self.workspace
+    }
+
+    /// Preallocate one frame buffer and the Fast solver for all widths of this
+    /// preparation. Call once before [`Self::frame`] and once after it to
+    /// provision both sides of a fixed, double-buffered resize loop.
+    /// Exact solving also needs its own warmed workspace capacity.
+    pub fn reserve_frame<A>(
+        &mut self,
+        prepared: &crate::PreparedDoc<A>,
+    ) -> Result<(), ReserveError> {
+        let bounds = prepared.bounds();
+        self.workspace.reserve(RenderCapacity {
+            fast: FastSolveCapacity::new(bounds.fast_work_items()),
+            plan_nodes: bounds.single_plan_nodes_upper(),
+            visit: VisitCapacity::new(0, bounds.annotation_depth()),
+            ..RenderCapacity::default()
+        })?;
+        self.frame_scratch.reserve(bounds)
+    }
+
+    /// Select a layout and retain line and run geometry without materializing
+    /// the output string. The returned frame is independent of this renderer.
+    pub fn frame<A>(
+        &mut self,
+        prepared: &crate::PreparedDoc<A>,
+        options: RenderOptions,
+    ) -> Result<LayoutFrame<A>, RenderError> {
+        self.frame_scratch
+            .build(prepared, options, &mut self.workspace)
+    }
+
+    /// Update one retained frame, returning `false` without solving on a cache
+    /// hit. Failure leaves the previous frame intact. Successful updates recycle
+    /// the old index buffers for subsequent calls, including across documents.
+    pub fn update_frame<A>(
+        &mut self,
+        frame: &mut LayoutFrame<A>,
+        prepared: &crate::PreparedDoc<A>,
+        options: RenderOptions,
+    ) -> Result<bool, RenderError> {
+        if frame.matches(prepared, options) {
+            return Ok(false);
+        }
+        let next = self.frame(prepared, options)?;
+        self.frame_scratch = std::mem::replace(frame, next).storage;
+        Ok(true)
     }
 
     /// Prepare and render a document into owned output.
@@ -405,19 +464,19 @@ pub fn render_prepared_into_owned<A>(
     options: RenderOptions,
     workspace: &mut RenderWorkspace,
 ) -> Result<Rendered<A>, OwnedRenderError> {
-    workspace
-        .reserve(seed_capacity(prepared.bounds(), options.strategy()))
-        .map_err(OwnedRenderError::Reserve)?;
+    // Conservative expansion bounds cover even unselected branches. Grow
+    // only for the selected output and respect an explicitly fixed workspace.
     let borrowed = render_into(prepared, options, workspace).map_err(OwnedRenderError::Render)?;
 
     let mut text = String::new();
-    text.try_reserve_exact(borrowed.text().len())
+    let value = borrowed.text();
+    text.try_reserve_exact(value.len())
         .map_err(|source| OwnedRenderError::OwnedOutputReserve {
             resource: OwnedOutputResource::Text,
-            requested: borrowed.text().len(),
+            requested: value.len(),
             source,
         })?;
-    text.push_str(borrowed.text());
+    text.push_str(value);
 
     let mut spans = Vec::new();
     spans

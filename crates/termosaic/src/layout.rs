@@ -217,7 +217,7 @@ impl From<laidout::PrepareError> for HumanPrepareError {
                 required,
                 maximum,
             },
-            _ => unreachable!("the exact Laidout 0.3.0 prepare-error vocabulary is pinned"),
+            _ => unreachable!("the exact Laidout 0.4.0 prepare-error vocabulary is pinned"),
         }
     }
 }
@@ -236,7 +236,7 @@ fn map_prepared_resource(resource: laidout::PreparedResource) -> HumanPreparedRe
         laidout::PreparedResource::AnnotationDepth => HumanPreparedResource::AnnotationDepth,
         laidout::PreparedResource::SpanOccurrences => HumanPreparedResource::SpanOccurrences,
         laidout::PreparedResource::PlanNodes => HumanPreparedResource::PlanNodes,
-        _ => unreachable!("the exact Laidout 0.3.0 prepared-resource vocabulary is pinned"),
+        _ => unreachable!("the exact Laidout 0.4.0 prepared-resource vocabulary is pinned"),
     }
 }
 
@@ -244,7 +244,7 @@ fn map_cost_component(component: laidout::CostComponent) -> HumanCostComponent {
     match component {
         laidout::CostComponent::Overflow => HumanCostComponent::Overflow,
         laidout::CostComponent::Burden => HumanCostComponent::Burden,
-        _ => unreachable!("the exact Laidout 0.3.0 cost-component vocabulary is pinned"),
+        _ => unreachable!("the exact Laidout 0.4.0 cost-component vocabulary is pinned"),
     }
 }
 

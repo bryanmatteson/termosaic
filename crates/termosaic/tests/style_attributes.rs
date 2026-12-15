@@ -256,3 +256,59 @@ fn unstyled_text_is_unaffected_by_the_new_fields() {
     assert_eq!(style.background, None);
     assert!(style.attrs.is_empty());
 }
+
+#[test]
+fn retained_layers_invalidate_on_theme_identity_and_preserve_break_inheritance() {
+    let first = theme_with(UI, TokenStyle::on(CREAM, NAVY));
+    let second = theme_with(UI, TokenStyle::on(NAVY, CREAM));
+    let doc = Doc::token(
+        UI,
+        Doc::nest(
+            2,
+            Doc::concat([
+                Doc::text("first"),
+                Doc::hard_line(),
+                Doc::token_text(SELECTION, "second"),
+            ]),
+        ),
+    )
+    .prepare()
+    .unwrap();
+    let mut workspace = StyledRenderWorkspace::new();
+    let width = NonZeroU16::new(18).unwrap();
+    let options = HumanLayoutOptions::fast();
+    for theme in [&first, &second, &first] {
+        let lines = doc
+            .render_styled_into(width, theme, options, &mut workspace)
+            .unwrap();
+        assert_eq!(lines[1].text(), "  second");
+        let runs = lines[1].runs();
+        assert_eq!(runs[0].token(), &UI);
+        assert_eq!(runs[0].style(), theme.resolve_stack([&tokens::TEXT, &UI]));
+        assert_eq!(runs[1].token(), &SELECTION);
+        assert_eq!(
+            runs[1].style(),
+            theme.resolve_stack([&tokens::TEXT, &UI, &SELECTION])
+        );
+    }
+    let other = Doc::token_text(UI, "other").prepare().unwrap();
+    let changed = other
+        .render_styled_into(width, &first, options, &mut workspace)
+        .unwrap();
+    assert_eq!(changed.len(), 1);
+    assert_eq!(changed[0].text(), "other");
+}
+
+#[cfg(feature = "typography")]
+#[test]
+fn termosaic_reexports_the_pixel_renderer() {
+    use termosaic::laidout::paint::Canvas;
+    use termosaic::laidout::typography::FontSystem;
+    assert_eq!(termosaic::laidout::VERSION, "0.4.0");
+    assert_eq!(FontSystem::new().cached_glyphs(), 0);
+    let mut pixels = [[0u8; 4]; 2];
+    Canvas::new(&mut pixels, 2, 1)
+        .unwrap()
+        .clear([1, 2, 3, 255]);
+    assert_eq!(pixels, [[1, 2, 3, 255]; 2]);
+}

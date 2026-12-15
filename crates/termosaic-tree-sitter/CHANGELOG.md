@@ -2,6 +2,10 @@
 
 All notable changes to `termosaic-tree-sitter` are documented here.
 
+## 0.3.0 (unreleased)
+
+- Use Termosaic 0.4 and its Laidout 0.4 integration.
+
 ## 0.2.1 - 2026-07-25
 
 ### Changed

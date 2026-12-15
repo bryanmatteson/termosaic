@@ -2,6 +2,13 @@
 
 All notable changes to Termosaic are documented here.
 
+## 0.4.0 (unreleased)
+
+- Re-export Laidout 0.4 and add opt-in typography.
+- Cache styled frames by preparation, layout options and theme identity.
+  Theme changes reuse geometry and resolve each selected span once.
+- Report frame line, run and span storage failures explicitly.
+
 ## 0.3.0 - 2026-07-25
 
 ### Added

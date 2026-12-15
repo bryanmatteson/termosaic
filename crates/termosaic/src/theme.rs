@@ -658,15 +658,26 @@ impl Theme {
             &mut background,
             &mut attrs,
         );
-        for token in tokens {
-            let value = token.as_str();
-            for (index, byte) in value.bytes().enumerate() {
-                if byte == b'.' {
-                    self.apply_key(&value[..index], &mut style, &mut background, &mut attrs);
-                }
-            }
-            self.apply_key(value, &mut style, &mut background, &mut attrs);
+        tokens
+            .into_iter()
+            .fold(style.with_extensions(background, attrs), |parent, token| {
+                self.resolve_child(parent, token)
+            })
+    }
+
+    pub(crate) fn same_rules(&self, other: &Theme) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    pub(crate) fn resolve_child(&self, parent: TokenStyle, token: &TokenId) -> TokenStyle {
+        let mut style = CoreTokenStyle::from_style(&parent);
+        let mut background = parent.background;
+        let mut attrs = parent.attrs;
+        let value = token.as_str();
+        for (index, _) in value.match_indices('.') {
+            self.apply_key(&value[..index], &mut style, &mut background, &mut attrs);
         }
+        self.apply_key(value, &mut style, &mut background, &mut attrs);
         style.with_extensions(background, attrs)
     }
 

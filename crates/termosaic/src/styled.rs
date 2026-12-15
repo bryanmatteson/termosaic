@@ -7,7 +7,6 @@
 //! [`TokenStyle`]; color depth and fallback selection remain the consumer's
 //! concern because cell renderers own their terminal capabilities.
 
-use std::convert::Infallible;
 use std::fmt;
 use std::num::{NonZeroU16, NonZeroU32};
 
@@ -89,12 +88,16 @@ impl StyledLine {
 
 /// Retained storage for repeated styled rendering.
 ///
-/// The workspace owns both layout scratch storage and styled output buffers.
-/// After a document has been rendered once at the required high-water mark,
-/// subsequent compatible renders reuse those allocations. The returned lines
-/// borrow the workspace and remain valid until its next mutable use.
+/// Repeated draws of the same preparation, width, options and theme
+/// return the retained lines without solving, copying or allocating.
+/// Changing just the theme reuses the layout and resolves each span once.
+/// New layouts and theme changes can grow storage. Returned lines borrow
+/// the workspace and remain valid until its next mutable use.
 pub struct StyledRenderWorkspace {
-    layout: laidout::RenderWorkspace,
+    layout: laidout::Renderer,
+    frame: Option<laidout::LayoutFrame<TokenId>>,
+    theme: Option<Theme>,
+    styles: Vec<TokenStyle>,
     output: StyledOutputWorkspace,
 }
 
@@ -114,15 +117,17 @@ impl StyledRenderWorkspace {
     /// Creates an empty growable styled-rendering workspace.
     pub fn new() -> Self {
         Self {
-            layout: laidout::RenderWorkspace::growable(),
+            layout: laidout::Renderer::new(),
+            frame: None,
+            theme: None,
+            styles: Vec::new(),
             output: StyledOutputWorkspace::default(),
         }
     }
 
     /// Releases every retained layout and styled-output allocation.
     pub fn release_capacity(&mut self) {
-        self.layout.release_capacity();
-        self.output = StyledOutputWorkspace::default();
+        *self = Self::new();
     }
 }
 
@@ -269,63 +274,71 @@ impl PreparedDoc {
         options: HumanLayoutOptions,
         workspace: &'workspace mut StyledRenderWorkspace,
     ) -> Result<&'workspace [StyledLine], HumanLayoutError> {
-        workspace.output.reset();
-        let layout = laidout::solve_into(
-            self.inner(),
-            render_options(NonZeroU32::from(width), options),
-            &mut workspace.layout,
-        )
-        .map_err(map_render_error)?;
-        let mut visitor = StyledVisitor {
-            theme,
-            output: &mut workspace.output,
+        let options = render_options(NonZeroU32::from(width), options);
+        let changed = if let Some(frame) = &mut workspace.frame {
+            workspace
+                .layout
+                .update_frame(frame, self.inner(), options)
+                .map_err(map_render_error)?
+        } else {
+            workspace.frame = Some(
+                workspace
+                    .layout
+                    .frame(self.inner(), options)
+                    .map_err(map_render_error)?,
+            );
+            true
         };
-        layout.visit(&mut visitor).map_err(|error| match error {
-            laidout::VisitError::Workspace(error) => map_render_error(error),
-            laidout::VisitError::Visitor(error) => match error {},
-        })?;
+        if !changed
+            && workspace
+                .theme
+                .as_ref()
+                .is_some_and(|prev| prev.same_rules(theme))
+        {
+            return Ok(workspace.output.output());
+        }
+
+        // The outer TEXT annotation on a prepared document is explicit.
+        // Start with the same default as resolve_stack, then apply one
+        // child per occurrence, even for tokens reused under many parents.
+        let frame = workspace.frame.as_ref().unwrap();
+        let base = theme.resolve_stack(std::iter::empty());
+        workspace.styles.clear();
+        for (span, token) in frame.resolved_spans() {
+            let parent = span
+                .parent
+                .map_or(&base, |id| &workspace.styles[id.index()]);
+            workspace
+                .styles
+                .push(theme.resolve_child(parent.clone(), token));
+        }
+        let style = |span: Option<laidout::SpanId>| {
+            span.map_or(&base, |id| &workspace.styles[id.index()])
+                .clone()
+        };
+        let default_token = tokens::TEXT;
+        let output = &mut workspace.output;
+        output.reset();
+        for line in frame.lines(0..frame.line_count()) {
+            if line.index() > 0 {
+                output.push_line();
+                if line.indent() > 0 {
+                    let token = line
+                        .break_annotations()
+                        .next()
+                        .map_or(&default_token, |(_, token)| token);
+                    output.push_indent(line.indent(), token, style(line.break_span()));
+                }
+            }
+            for run in line.runs() {
+                output.push_text(
+                    run.text(),
+                    run.token().unwrap_or(&default_token),
+                    style(run.span()),
+                );
+            }
+        }
+        workspace.theme = Some(theme.clone());
         Ok(workspace.output.output())
-    }
-}
-
-struct StyledVisitor<'a> {
-    theme: &'a Theme,
-    output: &'a mut StyledOutputWorkspace,
-}
-
-impl laidout::LayoutVisitor<TokenId> for StyledVisitor<'_> {
-    type Error = Infallible;
-
-    fn text(
-        &mut self,
-        text: &str,
-        annotations: laidout::ActiveAnnotations<'_, TokenId>,
-    ) -> Result<(), Self::Error> {
-        let style = self
-            .theme
-            .resolve_stack(annotations.iter().map(|(_, token)| token));
-        if let Some((_, token)) = annotations.innermost() {
-            self.output.push_text(text, token, style);
-        } else {
-            self.output.push_text(text, &tokens::TEXT, style);
-        }
-        Ok(())
-    }
-
-    fn newline(
-        &mut self,
-        indent: u32,
-        annotations: laidout::ActiveAnnotations<'_, TokenId>,
-    ) -> Result<(), Self::Error> {
-        let style = self
-            .theme
-            .resolve_stack(annotations.iter().map(|(_, token)| token));
-        self.output.push_line();
-        if let Some((_, token)) = annotations.innermost() {
-            self.output.push_indent(indent, token, style);
-        } else {
-            self.output.push_indent(indent, &tokens::TEXT, style);
-        }
-        Ok(())
     }
 }

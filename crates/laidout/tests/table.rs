@@ -67,3 +67,31 @@ fn table_measurement_uses_stored_unicode_columns() {
     let rendered = render(&doc, options(80)).unwrap();
     assert_eq!(rendered.text(), "界  x\na   y");
 }
+
+#[test]
+fn fast_table_checks_every_row_at_the_aligned_origin_and_the_trailer() {
+    let doc = Doc::concat([
+        Doc::text("> "),
+        table([Column::new(), Column::new()])
+            .row([Doc::text("a"), Doc::text("b")])
+            .row([Doc::text("x"), Doc::text("long")])
+            .row([Doc::text("y"), Doc::text("zz")])
+            .build()
+            .unwrap(),
+        Doc::text("!"),
+    ]);
+    let fast = |width| options(width).with_strategy(LayoutStrategy::Fast);
+    assert_eq!(
+        render(&doc, fast(9)).unwrap().text(),
+        "> a  b\n  x  long\n  y  zz!"
+    );
+    assert_eq!(
+        render(&doc, fast(8)).unwrap().text(),
+        "> a\n  b\n  x\n  long\n  y\n  zz!"
+    );
+    let with_suffix = Doc::concat([doc, Doc::text("..")]);
+    assert_eq!(
+        render(&with_suffix, fast(9)).unwrap().text(),
+        "> a\n  b\n  x\n  long\n  y\n  zz!.."
+    );
+}

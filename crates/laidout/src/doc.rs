@@ -23,8 +23,29 @@ pub enum WidthMode {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[non_exhaustive]
-/// Failure while validating or measuring one text run.
+/// Failure while validating, measuring, or laying out text.
 pub enum TextError {
+    /// The bidi analysis belongs to a different source slice.
+    BidiSourceMismatch,
+    /// A style span is empty, out of order, overlapping, outside the input,
+    /// or splits an extended grapheme.
+    InvalidStyleSpan {
+        /// Zero-based index of the first invalid span.
+        index: usize,
+        /// Start of the supplied range.
+        start: usize,
+        /// Exclusive end of the supplied range.
+        end: usize,
+    },
+    /// The caller-supplied buffer cannot hold the next text layout record.
+    BufferTooSmall {
+        /// Which slice needs more storage.
+        buffer: TextBuffer,
+        /// Number of supplied entries.
+        capacity: usize,
+        /// First required entry count beyond the supplied capacity.
+        required: usize,
+    },
     /// The run contains a control character, which must be represented structurally.
     ControlCharacter {
         /// Rejected control character.
@@ -41,8 +62,28 @@ pub enum TextError {
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 #[non_exhaustive]
+/// Caller-provided storage for layout and styling.
+pub enum TextBuffer {
+    /// One visual position per grapheme in the requested line.
+    Visual,
+    /// One resolved style per structural frame span.
+    Styles,
+    /// One record per extended grapheme.
+    Clusters,
+    /// One record per visual line, including trailing empty lines.
+    Lines,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[non_exhaustive]
 /// Stable category for a [`TextError`].
 pub enum TextErrorKind {
+    /// Bidi levels were resolved for a different source.
+    BidiSourceMismatch,
+    /// A style range is invalid for the original text.
+    InvalidStyleSpan,
+    /// A supplied text layout slice was too short.
+    BufferTooSmall,
     /// A control character was present.
     ControlCharacter,
     /// Display width exceeded the supported domain.
@@ -53,6 +94,9 @@ impl TextError {
     /// Returns the stable error category.
     pub const fn kind(&self) -> TextErrorKind {
         match self {
+            Self::BidiSourceMismatch => TextErrorKind::BidiSourceMismatch,
+            Self::InvalidStyleSpan { .. } => TextErrorKind::InvalidStyleSpan,
+            Self::BufferTooSmall { .. } => TextErrorKind::BufferTooSmall,
             Self::ControlCharacter { .. } => TextErrorKind::ControlCharacter,
             Self::DisplayWidthOverflow { .. } => TextErrorKind::DisplayWidthOverflow,
         }
@@ -62,6 +106,19 @@ impl TextError {
 impl fmt::Display for TextError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::BidiSourceMismatch => formatter.write_str("bidi analysis and layout use different source slices"),
+            Self::InvalidStyleSpan { index, start, end } => write!(
+                formatter,
+                "invalid style span {index} at UTF-8 bytes {start}..{end}, expected ordered, disjoint, nonempty grapheme ranges"
+            ),
+            Self::BufferTooSmall {
+                buffer,
+                capacity,
+                required,
+            } => write!(
+                formatter,
+                "{buffer:?} buffer holds {capacity} entries but needs at least {required}"
+            ),
             Self::ControlCharacter {
                 character,
                 byte_offset,

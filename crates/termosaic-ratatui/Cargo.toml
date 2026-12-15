@@ -1,6 +1,6 @@
 [package]
 name = "termosaic-ratatui"
-version = "0.2.0"
+version = "0.3.0"
 authors = ["Bryan Matteson <7145232+bryanmatteson@users.noreply.github.com>"]
 edition = "2024"
 rust-version = "1.88"
@@ -15,4 +15,4 @@ categories = ["command-line-interface"]
 
 [dependencies]
 ratatui-core = "0.1.2"
-termosaic = { version = "0.3.0", path = "../termosaic", default-features = false }
+termosaic = { version = "0.4.0", path = "../termosaic", default-features = false }

@@ -1,5 +1,11 @@
 [TextError]
-variants = ["ControlCharacter", "DisplayWidthOverflow"]
+variants = ["BidiSourceMismatch", "InvalidStyleSpan", "BufferTooSmall", "ControlCharacter", "DisplayWidthOverflow"]
+
+[TypesetError]
+variants = ["InvalidFont", "NoFonts", "InvalidSize", "SourceTooLong", "FontChanged", "InvalidEdit", "Text"]
+
+[AtlasError]
+variants = ["Full", "Missing", "Capacity"]
 
 [PrepareError]
 variants = ["RepresentationExceeded", "CostDomainExceeded"]
